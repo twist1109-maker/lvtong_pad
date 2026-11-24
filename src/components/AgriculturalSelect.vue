@@ -4,7 +4,7 @@
  * 尺寸 1370×820，4 列卡片网格，每页 20，多选跨页记忆
  */
 import { computed, ref, watch } from 'vue'
-import type { GoodsRecommendation } from '@/utils/goodsRecommendations'
+import { GOODS_RECOMMENDATION_ORDER, goodsRecommendationLabel, goodsRecommendationTitle, prioritizeGoods, type GoodsRecommendation } from '@/utils/goodsRecommendations'
 import { request } from '@/api/request'
 import QtMessageBox from '@/components/common/QtMessageBox.vue'
 import AiMark from '@/components/common/AiMark.vue'
@@ -84,7 +84,7 @@ const props = defineProps<{
   aiBusy?: boolean
   aiMessage?: string
 }>()
-const scores = computed(() => new Map((props.recommendations || []).map(g => [g.code, g.score])))
+const recommended = computed(() => new Map((props.recommendations || []).map(g => [g.code, g])))
 let fetchSeq = 0
 
 const visible = ref(false)
@@ -164,8 +164,7 @@ async function fetchProducts() {
     )
     if (seq !== fetchSeq) return
     if (res.code === 0 && res.data) {
-      products.value = sortProducts(res.data.items || []).sort((a, b) =>
-        (scores.value.get(b.product_code) ?? -1) - (scores.value.get(a.product_code) ?? -1))
+      products.value = prioritizeGoods(sortProducts(res.data.items || []), props.recommendations || [])
       total.value = res.data.total || 0
       const pages = Math.max(1, Math.ceil(total.value / pageSize))
       if (page.value > pages) {
@@ -272,8 +271,8 @@ defineExpose({ show })
       </div>
 
       <div class="body">
-        <div class="ai-recommendation" role="status">
-          <span>{{ aiBusy ? 'AI正在识别…' : (aiMessage || (recommendations?.length ? 'AI提示已优先排列，请核对后选择' : '添加货物实拍照片可获取AI提示')) }}</span>
+        <div class="ai-recommendation" role="status" :title="GOODS_RECOMMENDATION_ORDER">
+          <span>{{ aiBusy ? 'AI正在识别，可继续手动选择…' : (aiMessage || (recommendations?.length ? 'AI提示已优先排列，请核对后选择' : '添加实物或透视照片可获取AI推荐')) }}</span>
           <button type="button" class="ai-refresh" :disabled="aiBusy" @click="emit('retryAi')">刷新</button>
         </div>
         <fieldset class="filter-box">
@@ -329,7 +328,7 @@ defineExpose({ show })
                   @error="onImgError($event, p.variety_name)"
                 />
                 <span class="card-name">{{ p.variety_name }}</span>
-                <AiMark v-if="scores.has(p.product_code)" text="AI提示" title="AI推荐品种，请核对后选择" />
+                <AiMark v-if="recommended.has(p.product_code)" :text="goodsRecommendationLabel(recommended.get(p.product_code)!)" :title="goodsRecommendationTitle(recommended.get(p.product_code)!)" />
                 <span class="type-badge" :style="{ backgroundColor: typeBadgeColor(p.product_type) }">
                   {{ p.product_type }}
                 </span>

@@ -1,0 +1,116 @@
+// Real Vue component + actual backend + actual receiver. All business data is
+// temporary SQLite; only loopback servers are reachable from the browser.
+const {spawn}=require('node:child_process');
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const {pathToFileURL}=require('node:url');
+const runtime=process.env.CODEX_NODE_MODULES||'/Users/lcz/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules';
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||path.join(runtime,'playwright'));
+const root=path.resolve(__dirname,'../..'),workspace=path.dirname(root);
+(async()=>{
+ const python=process.env.INTAKE_TEST_PYTHON||path.join(workspace,'flask_backend/.venv/bin/python');
+ const child=spawn(python,[path.join(__dirname,'fixture_server.py')],{cwd:workspace,stdio:['ignore','pipe','pipe']});
+ let stderr='';child.stderr.on('data',b=>{stderr+=b});
+ let server,browser;
+ try{
+  const port=await new Promise((resolve,reject)=>{
+   let out=''; const timeout=setTimeout(()=>reject(Error('Fixture start timeout '+stderr)),15000);
+   child.once('exit',code=>{clearTimeout(timeout);reject(Error('Fixture exited '+code+' '+stderr))});
+   child.stdout.on('data',b=>{out+=b;try{const data=JSON.parse(out.split('\n').find(x=>x.startsWith('{')));clearTimeout(timeout);resolve(data.port)}catch{}});
+  });
+  const target='http://127.0.0.1:'+port;
+  const {createServer}=await import(pathToFileURL(root+'/node_modules/vite/dist/node/index.js'));
+  const vue=(await import(pathToFileURL(root+'/node_modules/@vitejs/plugin-vue/dist/index.mjs'))).default;
+  const fixture=`import {createApp,h,ref,onMounted,onUnmounted} from 'vue';
+import Panel from '/src/components/DriverIntakePanel.vue';
+const boot=await(await fetch('/__test__/bootstrap')).json();
+localStorage.setItem('lvtong_token',boot.token);
+createApp({setup(){
+ const session=ref(boot.session); let timer;
+ onMounted(()=>{timer=setInterval(async()=>{
+  const response=await fetch('/api/inspection-session/current',{headers:{Authorization:'Bearer '+boot.token}});
+  session.value=(await response.json()).data;
+ },300)});
+ onUnmounted(()=>clearInterval(timer));
+ return ()=>h(Panel,{session:session.value,beforeChange:async()=>{},onChanged:s=>{session.value=s}});
+}}).mount('#app');`;
+  server=await createServer({configFile:false,root,plugins:[vue(),{name:'intake-fixture',configureServer(s){s.middlewares.use((req,res,next)=>{if(req.url==='/tests/intake/'){res.setHeader('Content-Type','text/html');res.end('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="background:#0b1523"><div id="app"></div><script type="module" src="/intake-fixture.js"></script></body></html>');return}next()})},resolveId(id){if(id==='/intake-fixture.js')return '\0intake-fixture'},load(id){if(id==='\0intake-fixture')return fixture}}],resolve:{alias:{'@':root+'/src'}},define:{'import.meta.env.VITE_USE_MOCK':'"false"','__VUE_OPTIONS_API__':'true','__VUE_PROD_DEVTOOLS__':'false'},server:{host:'127.0.0.1',port:0,proxy:{'/api':{target},'/__test__':{target}}}});
+  await server.listen();const address=server.httpServer.address();const base='http://127.0.0.1:'+address.port;
+  browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});
+  const errors=[];
+  context.on('page',p=>p.on('pageerror',e=>errors.push(e.message)));
+  await context.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());
+  const page=await context.newPage(),pad=await context.newPage();
+  await page.goto(base+'/tests/intake/'); await pad.goto(base+'/tests/intake/');
+  await page.getByRole('button',{name:/司机上传资料/}).click();
+  await pad.getByRole('button',{name:/司机上传资料/}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.intake-row').length===3);
+  assert.equal(await page.getByRole('dialog',{name:'选择司机上传资料'}).count(),1);
+  assert.equal(await page.getByLabel('查询司机资料').evaluate(el=>el===document.activeElement),true);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByRole('dialog').count(),0);
+  assert.equal(await page.getByRole('button',{name:/司机上传资料/}).evaluate(el=>el===document.activeElement),true);
+  await page.getByRole('button',{name:/司机上传资料/}).click();
+  await page.getByRole('button',{name:'关闭',exact:true}).focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await page.getByRole('button',{name:'关闭司机资料',exact:true}).evaluate(el=>el===document.activeElement),true);
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.getByRole('button',{name:'关闭',exact:true}).evaluate(el=>el===document.activeElement),true);
+  await page.getByLabel('查询司机资料').fill('不存在的车牌');
+  await page.getByLabel('查询司机资料').press('Enter');
+  await page.waitForFunction(()=>document.querySelector('.intake-empty')?.textContent.includes('暂无符合条件的资料'));
+  await page.getByRole('button',{name:'清空',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.intake-row').length===3);
+  const action=body=>fetch(target+'/__test__/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>{assert.equal(r.status,200)});
+  await action({kind:'scan',plate:'鄂A12345'});
+  await page.waitForFunction(()=>document.querySelector('.intake-row')?.textContent.includes('车牌一致'));
+  await page.locator('.intake-row').first().click();
+  await page.waitForFunction(()=>document.querySelectorAll('.intake-preview img').length===2);
+  await page.getByRole('button',{name:'用于本次检测'}).click();
+  await page.waitForFunction(()=>document.querySelector('.intake-summary')?.textContent.includes('已关联：鄂A12345'));
+  await pad.waitForFunction(()=>document.querySelector('.intake-summary')?.textContent.includes('已关联：鄂A12345'));
+  const draft=await page.evaluate(async()=>{const r=await fetch('/api/inspection-session/current',{headers:{Authorization:'Bearer '+localStorage.getItem('lvtong_token')}});return (await r.json()).data.draft});
+  assert.match(draft.licensePaths.license,/^\/api\/images\/driver-intake\/npu\//);
+  assert.ok(draft.captureLists.goods.every(x=>x.startsWith('/api/images/driver-intake/npu/')));
+  await action({kind:'ocr',plate:'鄂A12345'});await action({kind:'seed',plate:'鄂D66666'});
+  assert.equal(await page.getByRole('dialog').count(),0,'成功关联后自动关闭弹窗');
+  await page.getByRole('button',{name:/司机上传资料/}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.intake-row').length===4);
+  assert.match(await page.locator('.intake-summary').textContent(),/已关联：鄂A12345/);
+  await page.getByLabel('查找更早资料').check();
+  await page.waitForFunction(()=>document.querySelectorAll('.intake-row').length===5);
+  await page.getByRole('button',{name:'解除关联'}).click();
+  await pad.waitForFunction(()=>document.querySelector('.intake-summary')?.textContent.includes('尚未关联资料'));
+  await page.locator('.intake-row').filter({hasText:'鄂B67890'}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.intake-preview img').length===2);
+  await page.getByRole('button',{name:'用于本次检测'}).click();
+  await page.waitForFunction(()=>document.querySelector('[role=alert]')?.textContent.includes('车牌'));
+  assert.match(await page.locator('.intake-summary').textContent(),/尚未关联资料/);
+  await page.getByLabel('已核对照片，确认采用车牌不一致的资料').check();
+  await page.getByRole('button',{name:'用于本次检测'}).click();
+  await page.waitForFunction(()=>document.querySelector('.intake-summary')?.textContent.includes('已关联：鄂B67890'));
+  assert.match(await page.locator('.intake-summary').textContent(),/不一致/);
+  await pad.waitForFunction(()=>document.querySelector('.intake-summary')?.textContent.includes('已关联：鄂B67890'));
+  const out=path.join(__dirname,'artifacts');fs.mkdirSync(out,{recursive:true});
+  await page.getByRole('button',{name:/司机上传资料/}).click();
+  await page.locator('.intake-row').filter({hasText:'鄂B67890'}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.intake-preview img').length===2);
+  for(const viewport of [{width:1440,height:1000},{width:1180,height:820},{width:820,height:1180},{width:390,height:844}]){
+   await page.setViewportSize(viewport);
+   const bounds=await page.getByRole('dialog').boundingBox();
+   assert.ok(bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1,'弹窗应完整位于屏幕内');
+   const overflow=await page.getByRole('dialog').evaluate(el=>el.scrollWidth>el.clientWidth+1);
+   assert.equal(overflow,false,'弹窗不应横向溢出');
+   await page.screenshot({path:path.join(out,`modal-${viewport.width}.png`),fullPage:true});
+  }
+  await page.setViewportSize({width:1440,height:1000});
+  await page.locator('.intake-workspace').evaluate(el=>el.scrollTop=0);
+  await page.screenshot({path:path.join(out,'desktop.png'),fullPage:true});
+  await pad.setViewportSize({width:820,height:1180});
+  await pad.screenshot({path:path.join(out,'pad.png'),fullPage:true});
+  await action({kind:'reset'});
+  await page.waitForFunction(()=>document.querySelector('.intake-summary')?.textContent.includes('尚未关联资料')&&!document.querySelector('.intake-preview'));
+  assert.deepEqual(errors,[]);
+  console.log('PASS: centered modal; Escape/focus trap; query/empty state; auto close; desktop/tablet/mobile fit; real receiver → HTTP increment → photo validation → Vue list; 8-minute initial filter; OCR update; PC/Pad selection; older search; mismatch confirmation; reset isolation.');
+ }finally{if(browser)await browser.close();if(server)await server.close();child.kill('SIGTERM')}
+})().catch(e=>{console.error(e.stack);process.exitCode=1});

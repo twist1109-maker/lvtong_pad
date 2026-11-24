@@ -5,7 +5,7 @@
  * 有图点击预览；空态直接打开设备摄像头拍照。
  * AI 裁剪由主页静默完成，弹窗只负责查看/删图/关闭回写
  */
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import QtMessageBox from '@/components/common/QtMessageBox.vue'
 import AiMark from '@/components/common/AiMark.vue'
 import DeviceCameraDialog from '@/components/capture/DeviceCameraDialog.vue'
@@ -25,7 +25,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   confirm: [payload: { license: string; licenseGc: string; licenseStitched: string }]
-  retryAi: []
+  retryAi: [payload: { license: string; licenseGc: string; licenseStitched: string }]
 }>()
 
 const license = ref(props.licenseSrc || '')
@@ -33,6 +33,18 @@ const licenseGc = ref(props.licenseGcSrc || '')
 /** 拼接图（提交确认 / 落库）；主页分开展示仍用 license / licenseGc */
 const licenseStitched = ref(props.licenseStitchedSrc || '')
 const edited = { main: false, gc: false }
+const retryHint = computed(() => props.mainAiCropped && license.value === props.licenseSrc &&
+  (!licenseGc.value || (props.hangAiCropped && licenseGc.value === props.licenseGcSrc))
+  ? '已裁剪，重试将重新识别文字'
+  : '重试时先自动裁剪，再识别文字；裁剪失败会保留原图')
+function onRetryAi() {
+  if (props.aiBusy || !license.value) return
+  // 交给主页处理后，继续接收新的裁剪结果。
+  edited.main = false
+  edited.gc = false
+  emit('retryAi', { license: license.value, licenseGc: licenseGc.value, licenseStitched: licenseStitched.value })
+}
+
 
 const confirmMsg = ref('')
 const confirmVisible = ref(false)
@@ -229,8 +241,11 @@ async function onClose() {
 
       <div class="body">
         <div class="license-ai" :class="{ error: aiError }" role="status">
-          <span>{{ aiStatus || '每台车的正、副页请拍在同一张图中，主车和挂车分别上传' }}</span>
-          <button type="button" class="btn-action" :disabled="aiBusy || !license" @click="emit('retryAi')">重试识别</button>
+          <div class="license-ai-message">
+            <span>{{ aiStatus || '每台车的正、副页请拍在同一张图中，主车和挂车分别上传' }}</span>
+            <small>{{ retryHint }}</small>
+          </div>
+          <button type="button" class="btn-action" :disabled="aiBusy || !license" :title="retryHint" @click="onRetryAi">{{ aiBusy ? '处理中…' : '重试' }}</button>
         </div>
         <div class="license-group">
           <div class="group-title">主行驶证<AiMark v-if="mainAiCropped && license === licenseSrc" text="AI裁剪" title="当前主行驶证已由AI裁剪" /></div>
@@ -291,6 +306,8 @@ async function onClose() {
 <style scoped lang="scss">
 .license-ai { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px; color: #27704a; font-size: 13px; }
 .license-ai.error { color: #b24927; }
+.license-ai-message { display: flex; flex-direction: column; gap: 4px; }
+.license-ai-message small { color: #667578; font-size: 12px; font-weight: normal; }
 .drv-overlay {
   position: fixed;
   inset: 0;

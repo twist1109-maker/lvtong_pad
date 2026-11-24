@@ -17,13 +17,17 @@ app.use(pinia);app.use(createRouter({history:createMemoryHistory(),routes:[{path
 useAuthStore().user={username:'ai-isolated',realName:'AI本地验证',role:1};app.mount('#app');`;
  const server=await createServer({configFile:false,root,plugins:[vue(),{name:'ai-fixture',configureServer(s){s.middlewares.use((req,res,next)=>{
   if(req.url==='/tests/ai/'){res.setHeader('Content-Type','text/html');res.end('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="app"></div><script type="module" src="/ai-fixture.js"></script></body></html>');return;}next();});},resolveId(id){if(id==='/ai-fixture.js')return '\0ai-fixture'},load(id){if(id==='\0ai-fixture')return source}}],resolve:{alias:{'@':root+'/src'}},define:{'import.meta.env.VITE_USE_MOCK':'"true"'},server:{host:'127.0.0.1',port:5198,strictPort:true}});
- await server.listen();const browser=await chromium.launch({executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
+ await server.listen();
+ const edge='C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+ const executablePath=process.env.PLAYWRIGHT_EXECUTABLE_PATH||(process.platform==='win32'&&fs.existsSync(edge)?edge:undefined);
+ const browser=await chromium.launch({...(executablePath?{executablePath}:{}),headless:true});
  const errors=[],calls=[],cases=[];
  try{
   const page=await browser.newPage({viewport:{width:1440,height:1000}});
   page.on('pageerror',e=>errors.push(e.message));
   page.on('dialog',d=>d.accept());
   const products=Array.from({length:30},(_,n)=>({product_code:String(n),variety_name:n===29?'香蕉':n===25?'苹果':`品种${n}`,variety_name_pinyin:`P${n}`,product_type:n%2?'新鲜水果':'新鲜蔬菜'}));
+  let xrayCalls=0,holdXray=false,releaseXray=null,xrayFail=false;
   let goodsCalls=0,holdGoods=false,releaseGoods=null,cropFail=false,holdCrop=false,releaseCrop=null,truckCount=0,ocrPartial=false;
   const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jOj0AAAAASUVORK5CYII=';
   const main='data:image/png;base64,'+png,hang=main+'#hang',stitched=main+'#stitched';
@@ -32,7 +36,12 @@ useAuthStore().user={username:'ai-isolated',realName:'AI本地验证',role:1};ap
    if(!u.pathname.startsWith('/api/')&&!u.pathname.startsWith('/fixture/')&&!u.pathname.startsWith('/mtx/')){await route.continue();return}
    calls.push(u.pathname);
    if(u.pathname.startsWith('/fixture/'))return route.fulfill({contentType:'image/png',body:Buffer.from(png,'base64')});
-   if(u.pathname.includes('ai-goods-xray'))throw new Error('禁止调用透视识别');
+   if(u.pathname.endsWith('/ai-goods-xray')){
+    xrayCalls++;
+    if(holdXray)await new Promise(resolve=>{releaseXray=resolve});
+    if(xrayFail)return route.fulfill({status:502,json:{code:502,message:'fixture xray unavailable'}});
+    return route.fulfill({json:{code:0,data:{goods:[{code:'28',name:'品种28',score:.999,source:'xray',validity:'uncertain'},{code:'25',name:'苹果',score:.99,source:'xray',validity:'uncertain'}]}}});
+   }
    if(u.pathname.endsWith('/ai-goods-real')){
     goodsCalls++;const n=goodsCalls;
     if(holdGoods)await new Promise(resolve=>{releaseGoods=resolve});
@@ -71,21 +80,70 @@ useAuthStore().user={username:'ai-isolated',realName:'AI本地验证',role:1};ap
   assert.deepEqual(await run(()=>window.aiTest.goodsRecommendations.map(g=>[g.code,g.score])),[['29',.98],['25',.9]]);
   await run(()=>window.aiTest.onSelectProduct());await page.waitForSelector('.product-card');
   assert.match(await page.locator('.product-card').first().innerText(),/香蕉/);
-  assert.equal(await page.locator('.product-card .ai-mark').first().innerText(),'AI提示');
+  assert.equal(await page.locator('.product-card .ai-mark').first().innerText(),'实物推荐');
   assert(!/%/.test(await page.locator('.cards-scroll').innerText()),'推荐卡片不显示分数');
   assert.equal(await page.locator('.product-card.selected').count(),0);
   await page.screenshot({path:path.join(out,'recommendations-pc.png')});
   await page.getByRole('button',{name:'下一页',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.stats')?.textContent.includes('2/2'));
+  await page.waitForFunction(()=>document.querySelectorAll('.product-card').length===10);
   assert.equal(await page.locator('.product-card').count(),10);
   await page.getByRole('button',{name:'上一页',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.stats')?.textContent.includes('1/2'));
+  await page.waitForFunction(()=>document.querySelectorAll('.product-card').length===20);
   await page.locator('.product-card').first().click();await page.getByRole('button',{name:'确认选择',exact:true}).click();
   assert.equal(await run(()=>window.aiTest.form.goods),'香蕉');cases.push('多图推荐去重排序、全局分页及确认才回填');
+  assert.equal(await run(()=>window.aiTest.hasAiMark('goods',window.aiTest.form.goodsProductCode)),true);
+  // 原选择器不重建分类：透视只作待核推荐，且不能挤到实物推荐之前。
+  await run(()=>{window.aiTest.form.loadRate='66';window.aiTest.xrayImageUrls={'200':'/fixture/xray-goods.png','160':'',mosaic:''}});
+  await page.waitForFunction(()=>window.aiTest.goodsRecommendations.length===3&&!window.aiTest.aiGoodsRealBusy);
+  assert.equal(goodsCalls,2,'透视到达不得重复实物识别');
+  assert.deepEqual(await run(()=>window.aiTest.goodsRecommendations.map(g=>g.code)),['29','25','28']);
+  assert.equal(await run(()=>window.aiTest.form.goods),'香蕉');
+  assert.match(await run(()=>window.aiTest.goodsAiMessage),/不代表混装/);
+  await run(()=>window.aiTest.onSelectProduct());await page.waitForSelector('.product-card');
+  assert.deepEqual(await page.locator('.type-select option').allTextContents(),['全部类型','新鲜蔬菜','新鲜水果','鲜活水产品','活的畜禽','新鲜的肉、蛋、奶','其他']);
+  assert.match(await page.locator('.product-card').nth(0).innerText(),/香蕉/);
+  assert.equal(await page.locator('.product-card .ai-mark').nth(2).innerText(),'透视待核');
+  assert.equal(await page.locator('.product-card.selected').count(),1,'AI返回不得清空原选中项');
+  await page.locator('.type-select').selectOption('新鲜蔬菜');
+  await page.waitForFunction(()=>document.querySelector('.stats')?.textContent.includes('15 个农产品'));
+  assert.match(await page.locator('.product-card').first().innerText(),/品种28/);
+  assert.equal(await page.locator('.product-card').count(),15);
+  assert.equal(await page.locator('.product-card.selected').count(),0,'筛选外的已选香蕉应留在选中池但不混入当前分类');
+  await page.locator('.type-select').selectOption('全部类型');
+  await page.waitForFunction(()=>document.querySelector('.stats')?.textContent.includes('30 个农产品'));
+  await page.locator('.keyword-input').fill('苹果');await page.getByRole('button',{name:'搜索',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.product-card').length===1);
+  assert.match(await page.locator('.product-card').first().innerText(),/苹果/);
+  assert.match(await page.locator('.stats').innerText(),/已选择 1 项/);
+  await page.locator('.dialog .btn-x').click();
+  cases.push('实物优先透视待核、同品去重、分类搜索不混入外类、跨筛选保留人工选择');
+  // 透视失败不清空已返回的实物推荐，且允许手动继续选择。
+  xrayFail=true;
+  await run(()=>window.aiTest.xrayImageUrls={'200':'/fixture/xray-fail.png','160':'',mosaic:''});
+  await page.waitForFunction(()=>window.aiTest.goodsAiMessage.includes('透视辅助识别失败')&&!window.aiTest.aiGoodsRealBusy);
+  assert.deepEqual(await run(()=>window.aiTest.goodsRecommendations.map(g=>g.code)),['29','25']);
+  assert.equal(await run(()=>window.aiTest.form.goods),'香蕉');
+  xrayFail=false;
+  // 拼接图优先，160/200在已有拼接时更新不应重复透视推理。
+  await run(()=>window.aiTest.xrayImageUrls={'200':'/fixture/xray-goods.png','160':'',mosaic:'/fixture/xray-mosaic.png'});
+  await page.waitForFunction(()=>window.aiTest.goodsRecommendations.length===3&&!window.aiTest.aiGoodsRealBusy);
+  const xrayCallsWithMosaic=xrayCalls;
+  await run(()=>window.aiTest.xrayImageUrls={...window.aiTest.xrayImageUrls,'200':'/fixture/xray-updated.png'});
+  await page.waitForTimeout(1400);assert.equal(xrayCalls,xrayCallsWithMosaic);
+  // 换车/重置后透视迟到结果不能冒入新车。
+  holdXray=true;releaseXray=null;
+  await run(()=>window.aiTest.xrayImageUrls={'200':'/fixture/xray-late.png','160':'',mosaic:''});
+  await page.waitForFunction(()=>window.aiTest.aiGoodsRealBusy);while(!releaseXray)await new Promise(r=>setTimeout(r,20));
+  await run(()=>window.aiTest.xrayImageUrls={'200':'','160':'',mosaic:''});releaseXray();holdXray=false;
+  await page.waitForFunction(()=>!window.aiTest.aiGoodsRealBusy);await page.waitForTimeout(100);
+  assert.deepEqual(await run(()=>window.aiTest.goodsRecommendations.map(g=>g.code)),['29','25']);
+  cases.push('透视失败保留实物、拼接图优先和去抖、清图丢弃迟到透视且不改人工选择');
+
   await run(()=>{const v=window.aiTest;v.form.plate='--';v.licensePaths={license:'/fixture/main.png',licenseGc:'/fixture/hang.png',licenseStitched:''}});
   await page.waitForFunction(()=>window.aiTest.licenseAiStatus==='裁剪、OCR已完成');
   assert.equal(await run(()=>window.aiTest.form.plate),'鄂A12345');assert.equal(await run(()=>window.aiTest.form.weight),'');
   assert.match(await run(()=>window.aiTest.weightRangeHint),/13000-16800/);cases.push('双证裁剪、仅主车正副页OCR及称重提示');
   assert.equal(await run(()=>window.aiTest.hasAiMark('plate',window.aiTest.form.plate)),true);
-  assert.equal(await run(()=>window.aiTest.hasAiMark('goods',window.aiTest.form.goodsProductCode)),true);
   assert.equal(await page.locator('.weight-hint .ai-mark').innerText(),'AI参考');
   await run(()=>{const v=window.aiTest;v.form.plateColor='0';v.form.phone='13800000000';v.form.weight='15000';v.bodyImageUrls={body:'/fixture/body.png',top:'',side:''}});
   await page.waitForFunction(()=>window.aiTest.hasAiMark('truckType',window.aiTest.form.truckType)&&window.aiTest.hasAiMark('containerType',window.aiTest.form.containerType));
@@ -159,7 +217,7 @@ useAuthStore().user={username:'ai-isolated',realName:'AI本地验证',role:1};ap
   assert.equal(await run(()=>window.aiTest.hasAiMark('weightRange',window.aiTest.weightRangeHint)),true);
   await run(()=>window.aiTest.sharedSession.dispose());
   cases.push('同步确认采用共享图片地址后保留AI标记且不重复裁剪');
-  assert.deepEqual(errors,[]);assert(!calls.some(p=>/\/booking\/(accept|open|stop|reset)|\/device\/control|ai-goods-xray/.test(p)));
-  fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({cases,errors,goodsCalls,truckCount,deviceActions:0},null,2));console.log(JSON.stringify({cases,errors,deviceActions:0},null,2));
+  assert.deepEqual(errors,[]);assert(!calls.some(p=>/\/booking\/(accept|open|stop|reset)|\/device\/control/.test(p)));
+  fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({cases,errors,goodsCalls,xrayCalls,truckCount,deviceActions:0},null,2));console.log(JSON.stringify({cases,errors,deviceActions:0},null,2));
  }finally{await browser.close();await server.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -138,6 +138,10 @@ const tools = computed(() => {
     <img class="logo" src="/assets/img/logo.png" alt="logo" />
     <h1 class="title">高速公路绿通智能快检系统</h1>
 
+    <div class="header-center">
+      <slot name="header-center" />
+    </div>
+
     <div class="toolbar-frame">
       <button class="tool-btn stop-btn" title="急停" @click="emit('toolClick', 'stop')">
         <img src="/assets/img/a_stop.png" alt="急停" />
@@ -205,7 +209,15 @@ const tools = computed(() => {
   color: #1a1a1a;
   white-space: nowrap;
   margin: 0;
-  flex: 1;
+  flex: 0 0 auto;
+}
+
+.header-center {
+  flex: 1 1 auto;
+  min-width: 260px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .toolbar-frame {

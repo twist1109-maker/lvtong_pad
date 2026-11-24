@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useWsStore } from '@/stores/useWsStore'
 import { request } from '@/api/request'
@@ -11,6 +11,7 @@ import { controlGateApi, fetchBodyRadarImageApi, type BodyRadarCaptureStatus } f
 import { useDeviceSwitchFeedback } from '@/composables/useDeviceSwitchFeedback'
 
 import AppHeader from '@/components/AppHeader.vue'
+import DriverIntakePanel from '@/components/DriverIntakePanel.vue'
 import type { ToolAnchor } from '@/components/AppHeader.vue'
 import BodyPointCloudPanel from '@/components/BodyPointCloudPanel.vue'
 import { cloudVehicleSize, type CloudGeometryPayload } from '@/modules/bodyRadar/cloudGeometry'
@@ -33,7 +34,7 @@ import BookingDialog from '@/modules/booking/BookingDialog.vue'
 import TalkDialog from '@/components/TalkDialog.vue'
 import SafeCameraDialog from '@/components/SafeCameraDialog.vue'
 import AgriculturalSelect from '@/components/AgriculturalSelect.vue'
-import { mergeGoodsRecommendations, type GoodsRecommendation } from '@/utils/goodsRecommendations'
+import { goodsPhotosForRecognition, goodsRecommendationMessage, mergeGoodsRecommendations, type GoodsRecommendation, type GoodsSource } from '@/utils/goodsRecommendations'
 import LicensePlateEdit from '@/components/LicensePlateEdit.vue'
 import CarSizeDialog from '@/components/CarSizeDialog.vue'
 import DeviceStatusPanel from '@/components/DeviceStatusPanel.vue'
@@ -72,6 +73,7 @@ const auth = useAuthStore()
 const wsStore = useWsStore()
 const bookingStore = useBookingStore()
 const router = useRouter()
+const intakeSession = shallowRef<SessionSnapshot | null>(null)
 const syncReady = ref(appConfig.useMock)
 const syncMessage = ref('正在恢复当前检测…')
 const syncError = ref(false)
@@ -1329,7 +1331,8 @@ const captureLists = ref<{ goods: string[]; evidence: string[] }>({
 })
 // 当前检测内手动确认/删除的照片优先于自动采集；随草稿跨端恢复。
 const manualPhotos = ref<Record<string, boolean>>({})
-const cropGoodsImages = new Set<string>()
+// 截图来源随共享草稿保留；来源标记变化时也须重新筛选，避免截图进入实物模型。
+const cropGoodsImages = reactive(new Set<string>())
 const evidenceSourceKeys = new Set<string>()
 const evidencePickerItems = shallowRef<EvidenceCandidate[] | null>(null)
 
@@ -1382,47 +1385,32 @@ async function fetchAiImage(src: string, signal?: AbortSignal) {
 }
 
 async function postAiGoodsDetect(endpoint: string, imageUrl: string, filename: string) {
-  const imgRes = await fetchAiImage(imageUrl)
-  if (!imgRes.ok) throw new Error(`读取图片失败: HTTP ${imgRes.status}`)
-  const blob = await imgRes.blob()
-  const fd = new FormData()
-  fd.append('image', new File([blob], filename, { type: blob.type || 'image/jpeg' }))
-
-  const token =
-    localStorage.getItem('lvtong_token') || sessionStorage.getItem('lvtong_token')
-  const headers: Record<string, string> = {}
-  if (token) headers.Authorization = `Bearer ${token}`
-
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 120000)
-  let res: Response
   try {
-    res = await fetch(`${appConfig.apiBaseUrl}/imaging/${endpoint}`, {
-      method: 'POST',
-      headers,
-      body: fd,
-      signal: controller.signal,
+    const imgRes = await fetchAiImage(imageUrl, controller.signal)
+    if (!imgRes.ok) throw new Error(`读取图片失败: HTTP ${imgRes.status}`)
+    const blob = await imgRes.blob()
+    const fd = new FormData()
+    fd.append('image', new File([blob], filename, { type: blob.type || 'image/jpeg' }))
+    const token = localStorage.getItem('lvtong_token') || sessionStorage.getItem('lvtong_token')
+    const res = await fetch(`${appConfig.apiBaseUrl}/imaging/${endpoint}`, {
+      method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: fd, signal: controller.signal,
     })
+    const json = (await res.json()) as {
+      code: number
+      message?: string
+      data?: { goods?: GoodsRecommendation[]; goods_type?: string; goods_name?: string }
+    }
+    if (!res.ok || json.code !== 0 || !json.data) throw new Error(json.message || `HTTP ${res.status}`)
+    return json.data
   } finally {
     clearTimeout(timer)
   }
-
-  const json = (await res.json()) as {
-    code: number
-    message?: string
-    data?: {
-      goods?: { code?: string; name?: string; pinyin?: string; score?: number }[]
-      goods_type?: string
-      goods_name?: string
-    }
-  }
-  if (!res.ok || json.code !== 0 || !json.data) {
-    throw new Error(json.message || `HTTP ${res.status}`)
-  }
-  return json.data
 }
 
-/** 对当前实拍照片逐张识别，同品取最高置信度，始终保留人工选择。 */
+/** 实物逐张识别、透视整图辅助；只改推荐，不改业务表单或人工选中池。 */
 const aiGoodsRealBusy = ref(false)
 let aiGoodsRealSeq = 0
 let aiGoodsRealLastKey = ''
@@ -1430,53 +1418,80 @@ let aiGoodsRealActiveKey = ''
 let aiGoodsRealTimer: ReturnType<typeof setTimeout> | null = null
 
 function currentGoodsPhotos() {
-  return [...new Set((captureLists.value.goods || []).filter(src => !cropGoodsImages.has(src)))]
+  return goodsPhotosForRecognition(captureLists.value.goods || [], cropGoodsImages)
 }
 
-async function runAiGoodsRealSilent(photos: string[], seq: number) {
+function goodsInputKey(photos: string[], xray: string) {
+  return photos.length || xray ? JSON.stringify([photos, xray]) : ''
+}
+
+function cachedGoodsRecommendations(photos: string[], xray: string) {
+  return mergeGoodsRecommendations([
+    ...photos.map(url => goodsPhotoCache.get(url) || []),
+    goodsPhotoCache.get(`xray:${xray}`) || [],
+  ])
+}
+
+async function runAiGoodsRealSilent(photos: string[], xray: string, seq: number) {
   aiGoodsRealBusy.value = true
   goodsAiMessage.value = ''
-  let failures = 0
-  for (const url of photos) {
-    if (seq !== aiGoodsRealSeq) return
-    if (goodsPhotoCache.has(url)) continue
+  let realFailures = 0
+  let xrayFailed = false
+  const recognize = async (url: string, source: GoodsSource) => {
+    const cacheKey = source === 'xray' ? `xray:${url}` : url
+    if (seq !== aiGoodsRealSeq || goodsPhotoCache.has(cacheKey)) return
     try {
-      const data = await postAiGoodsDetect('ai-goods-real', url, 'goods.jpg')
+      const data = await postAiGoodsDetect(source === 'real' ? 'ai-goods-real' : 'ai-goods-xray', url, source === 'real' ? 'goods.jpg' : 'xray.jpg')
       if (seq !== aiGoodsRealSeq) return
-      const items = (data.goods || []).map(g => ({ code: g.code || '', name: g.name || '', pinyin: g.pinyin, score: Number(g.score) }))
-      goodsPhotoCache.set(url, items)
+      const items: GoodsRecommendation[] = (data.goods || []).map(g => ({
+        code: g.code || '', name: g.name || '', pinyin: g.pinyin,
+        score: typeof g.score === 'number' ? g.score : NaN,
+        source, validity: g.validity || (source === 'real' ? 'unverified' : 'uncertain'),
+      }))
+      goodsPhotoCache.set(cacheKey, items)
+      goodsRecommendations.value = cachedGoodsRecommendations(photos, xray)
     } catch {
       if (seq !== aiGoodsRealSeq) return
-      failures++
+      if (source === 'real') realFailures++
+      else xrayFailed = true
     }
   }
+  // 透视较慢也不阻塞实物推荐；分路不混比分数，旧请求始终受版本保护。
+  await Promise.all([
+    (async () => { for (const url of photos) await recognize(url, 'real') })(),
+    xray ? recognize(xray, 'xray') : Promise.resolve(),
+  ])
   if (seq !== aiGoodsRealSeq) return
-  goodsRecommendations.value = mergeGoodsRecommendations(photos.map(url => goodsPhotoCache.get(url) || []))
-  aiGoodsRealLastKey = failures ? '' : photos.join('|')
-  goodsAiMessage.value = failures
-    ? `${failures}张照片识别失败，可刷新推荐；仍可搜索并手动选择`
-    : goodsRecommendations.value.length ? 'AI提示已优先排列，请核对后选择' : '暂无AI提示，可搜索并手动选择'
+  goodsRecommendations.value = cachedGoodsRecommendations(photos, xray)
+  aiGoodsRealLastKey = realFailures || xrayFailed ? '' : goodsInputKey(photos, xray)
+  const failures = [realFailures ? `${realFailures}张实物照片识别失败` : '', xrayFailed ? '透视辅助识别失败' : ''].filter(Boolean)
+  goodsAiMessage.value = failures.length
+    ? `${failures.join('；')}，可刷新重试；已返回推荐仍保留，可手动选择`
+    : goodsRecommendationMessage(goodsRecommendations.value)
   aiGoodsRealBusy.value = false
   aiGoodsRealActiveKey = ''
 }
 
 function scheduleAiGoodsReal() {
   const photos = currentGoodsPhotos()
-  const key = photos.join('|')
+  const xray = aiLoadRateImage.value || ''
+  const key = goodsInputKey(photos, xray)
   if (key && key === aiGoodsRealActiveKey && (aiGoodsRealBusy.value || aiGoodsRealTimer)) return
   if (aiGoodsRealTimer) { clearTimeout(aiGoodsRealTimer); aiGoodsRealTimer = null }
   if (key && key === aiGoodsRealLastKey) return
   if (!applyingSharedDraft) aiMarks.value.goods = ''
   const seq = ++aiGoodsRealSeq
   aiGoodsRealBusy.value = false
-  goodsRecommendations.value = mergeGoodsRecommendations(photos.map(url => goodsPhotoCache.get(url) || []))
-  for (const url of goodsPhotoCache.keys()) if (!photos.includes(url)) goodsPhotoCache.delete(url)
-  if (!photos.length) { goodsAiMessage.value = ''; aiGoodsRealLastKey = ''; return }
+  goodsRecommendations.value = cachedGoodsRecommendations(photos, xray)
+  const activeKeys = new Set([...photos, ...(xray ? [`xray:${xray}`] : [])])
+  for (const url of goodsPhotoCache.keys()) if (!activeKeys.has(url)) goodsPhotoCache.delete(url)
+  if (!key) { goodsAiMessage.value = ''; aiGoodsRealLastKey = ''; aiGoodsRealActiveKey = ''; return }
   aiGoodsRealActiveKey = key
+  goodsAiMessage.value = goodsRecommendationMessage(goodsRecommendations.value)
   aiGoodsRealTimer = setTimeout(() => {
     aiGoodsRealTimer = null
-    void runAiGoodsRealSilent(photos, seq)
-  }, 500)
+    void runAiGoodsRealSilent(photos, xray, seq)
+  }, 1200)
 }
 
 function refreshGoodsRecommendations() {
@@ -1486,9 +1501,7 @@ function refreshGoodsRecommendations() {
   scheduleAiGoodsReal()
 }
 
-watch(() => currentGoodsPhotos().join('|'), scheduleAiGoodsReal)
-
-// 透视区域及分类本轮不启用，不再发送旧product_xray请求。
+watch(() => goodsInputKey(currentGoodsPhotos(), aiLoadRateImage.value || ''), scheduleAiGoodsReal)
 
 const licensePaths = ref({ license: '', licenseGc: '', licenseStitched: '' })
 
@@ -1742,9 +1755,41 @@ watch(
   },
 )
 
-function retryLicenseAi() {
-  aiLicenseCropLastKey = ''
-  scheduleAiLicenseCrop()
+async function retryLicenseAi(payload?: { license: string; licenseGc: string; licenseStitched: string }) {
+  if (aiLicenseCropBusy.value || aiResultsPaused) return
+  // 弹窗内刚拍摄/删除的照片也参与重试，不读取尚未回写的旧图。
+  if (payload) {
+    onLicenseConfirm(payload)
+    await nextTick()
+  }
+  if (aiLicenseCropTimer) {
+    clearTimeout(aiLicenseCropTimer)
+    aiLicenseCropTimer = null
+  }
+  const main = licensePaths.value.license
+  const hang = licensePaths.value.licenseGc || ''
+  if (!main) {
+    aiLicenseCropBusy.value = false
+    return
+  }
+  const alreadyCropped = hasAiMark('license', main) && (!hang || hasAiMark('licenseGc', hang))
+  const seq = ++aiLicenseCropSeq
+  aiLicenseCropLastKey = `${main}||${hang}`
+  weightRangeHint.value = ''
+  aiMarks.value.weightRange = ''
+  if (!alreadyCropped) {
+    await runAiLicenseCropSilent(main, hang, seq)
+    return
+  }
+  // 保留裁剪图和裁剪标记；已裁剪时只重试 OCR。
+  aiLicenseCropBusy.value = true
+  licenseAiError.value = false
+  licenseAiStatus.value = '正在OCR识别…'
+  try {
+    await runLicenseOcrSilent(main, seq)
+  } finally {
+    if (seq === aiLicenseCropSeq) aiLicenseCropBusy.value = false
+  }
 }
 
 /** 仅用于非阻塞状态提示，AI不是最终提交的前置条件。 */
@@ -2509,6 +2554,7 @@ const sharedSession = new InspectionSessionSync({
   })).data,
   status: (message, error) => { syncMessage.value = message; syncError.value = error },
   apply: (snapshot, draft, changedSession) => {
+    intakeSession.value = snapshot
     const previousPlate = form.value.plate
     const restoreHistory = !syncReady.value || changedSession
     applyingSharedDraft = true
@@ -3163,7 +3209,12 @@ const anyDialogOpen = computed(
       :ai-online="aiOnline"
       :devices-online="devicesOnline"
       @tool-click="onHeaderToolClick"
-    />
+    >
+      <template #header-center>
+        <DriverIntakePanel v-if="!appConfig.useMock && syncReady" :session="intakeSession"
+          :before-change="() => sharedSession.flushRequired()" @changed="snapshot => sharedSession.receive(snapshot)" />
+      </template>
+    </AppHeader>
 
     <div class="dashboard-body">
       <!-- 左侧 -->
