@@ -1523,6 +1523,7 @@ const licenseAiError = ref(false)
 let aiLicenseCropSeq = 0
 let aiLicenseCropLastKey = ''
 let aiLicenseCropTimer: ReturnType<typeof setTimeout> | null = null
+let aiLicenseSourceSyncSeq: number | null = null
 
 async function srcToFileForAi(src: string, filename: string): Promise<File> {
   const res = await fetchAiImage(src)
@@ -1605,10 +1606,33 @@ async function runLicenseOcrSilent(imageSrc: string, seq: number) {
 }
 
 async function runAiLicenseCropSilent(mainSrc: string, hangSrc: string, seq: number) {
-  const licenseBaseRevision = sharedSession.snapshot?.revision ?? 0
-  const plateSource = aiContext.value.license?.plateSource ?? aiContext.value.license?.source ?? ''
+  if (seq !== aiLicenseCropSeq || aiResultsPaused) return
   aiLicenseCropBusy.value = true
   licenseAiError.value = false
+  const snapshot = sharedSession.snapshot
+  const savedPaths = snapshot?.draft.licensePaths as Partial<typeof licensePaths.value> | undefined
+  if (snapshot && (mainSrc !== (savedPaths?.license || '') || hangSrc !== (savedPaths?.licenseGc || ''))) {
+    // 等原图落入共享草稿，避免裁剪结果覆盖待同步的原图，也让服务端按已保存的来源校验。
+    aiLicenseSourceSyncSeq = seq
+    licenseAiStatus.value = '正在同步行驶证照片…'
+    try {
+      await sharedSession.flush()
+    } catch {
+      if (seq === aiLicenseCropSeq) {
+        aiLicenseCropBusy.value = false
+        licenseAiError.value = true
+        licenseAiStatus.value = '行驶证照片同步未成功，请重试'
+      }
+      return
+    } finally {
+      if (aiLicenseSourceSyncSeq === seq) aiLicenseSourceSyncSeq = null
+    }
+    if (seq !== aiLicenseCropSeq || aiResultsPaused) return
+    mainSrc = licensePaths.value.license
+    hangSrc = licensePaths.value.licenseGc
+  }
+  const licenseBaseRevision = sharedSession.snapshot?.revision ?? 0
+  const plateSource = aiContext.value.license?.plateSource ?? aiContext.value.license?.source ?? ''
   licenseAiStatus.value = '正在裁剪行驶证…'
   console.info(
     '[AI行驶证裁剪] 开始',
@@ -1730,7 +1754,9 @@ function scheduleAiLicenseCrop() {
 watch(
   [() => licensePaths.value.license, () => licensePaths.value.licenseGc],
   ([main, hang]) => {
-    // 本机上传确认后，裁剪图的data/blob地址会规范成共享URL；这不是新照片。
+    // 等待原图同步的裁剪任务会使用确认后的共享URL，无需另起任务。
+    if (main && aiLicenseSourceSyncSeq === aiLicenseCropSeq) return
+    // 裁剪图的data/blob地址规范成共享URL后，沿用现有识别结果。
     if (aiContext.value.license?.source === main && (aiContext.value.license.hangSource || '') === hang) {
       aiLicenseCropLastKey = `${main}||${hang}`
       // 原终端在裁剪后退出，新页面只补做尚未完成的OCR，不再次裁剪。

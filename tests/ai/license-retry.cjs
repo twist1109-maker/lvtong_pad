@@ -19,7 +19,7 @@ useAuthStore().user={username:'license-fixture',realName:'本地测试',role:1};
  const server=await createServer({configFile:false,root,plugins:[vue(),{name:'license-fixture',configureServer(s){s.middlewares.use((req,res,next)=>{
   if(req.url==='/tests/license-retry/'){res.setHeader('Content-Type','text/html');res.end('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="app"></div><script type="module" src="/license-fixture.js"></script></body></html>');return}next();
  })},resolveId(id){if(id==='/license-fixture.js')return '\0license-fixture'},load(id){if(id==='\0license-fixture')return source}}],resolve:{alias:{'@':root+'/src'}},define:{'import.meta.env.VITE_USE_MOCK':'"true"'},server:{host:'127.0.0.1',port:0}});
- let browser,releaseCrop,releaseOcr;
+ let browser,releaseCrop,releaseOcr,releasePhotoSave;
  try{
   await server.listen();
   browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
@@ -28,18 +28,40 @@ useAuthStore().user={username:'license-fixture',realName:'本地测试',role:1};
   const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jOj0AAAAASUVORK5CYII=';
   const main='data:image/png;base64,'+png,hang=main+'#hang';
   let crops=0,ocrs=0,cropFail=true,ocrFail=false,holdCrop=false,holdOcr=false;
+  let snapshot, uploadedPhoto, firstPhotoSave, cropUpload;
+  const sharedPhoto='/fixture/uploaded-shared.png';
   const calls=[];
   await page.route('**/*',async route=>{
    const u=new URL(route.request().url());
    if(u.hostname!=='127.0.0.1')return route.abort();
-   if(u.pathname.startsWith('/fixture/'))return route.fulfill({contentType:'image/png',body:Buffer.from(png,'base64')});
+   if(u.pathname.startsWith('/fixture/'))return route.fulfill({contentType:'image/png',body:u.pathname===sharedPhoto?uploadedPhoto:Buffer.from(png,'base64')});
    if(!u.pathname.startsWith('/api/')&&!u.pathname.startsWith('/mtx/'))return route.continue();
    calls.push(u.pathname);
+   if(u.pathname==='/api/inspection-session/current'&&snapshot){
+    if(route.request().method()==='PATCH'){
+     const {changes}=route.request().postDataJSON();
+     if(!firstPhotoSave){
+      firstPhotoSave=changes;
+      await new Promise(resolve=>releasePhotoSave=resolve);
+     }
+     const context=changes.find(c=>c.path.join('.')==='aiContext.license')?.value;
+     const current=snapshot.draft.licensePaths.license;
+     for(const {path:[root,field],value,origin} of changes){
+      if(origin==='ai'&&context&&current!==context.inputSource&&current!==context.source)continue;
+      const saved=value==='data:image/png;base64,'+uploadedPhoto.toString('base64')?sharedPhoto:value;
+      if(field)snapshot.draft[root]={...snapshot.draft[root],[field]:saved};
+      else snapshot.draft[root]=saved;
+     }
+     snapshot.revision++;
+    }
+    return route.fulfill({json:{code:0,data:snapshot}});
+   }
    if(u.pathname.endsWith('/license/ai-crop')){
     crops++;
+    cropUpload=route.request().postDataBuffer();
     if(holdCrop)await new Promise(resolve=>releaseCrop=resolve);
     if(cropFail)return route.fulfill({status:502,json:{code:502,message:'fixture crop unavailable'}});
-    const hasHang=route.request().postDataBuffer().includes(Buffer.from('crop_image2'));
+    const hasHang=cropUpload.includes(Buffer.from('crop_image2'));
     return route.fulfill({json:{code:0,data:{mainDataUrl:main,hangDataUrl:hasHang?hang:'',imageDataUrl:hasHang?main+'#stitched':main,mode:hasHang?'stitch':'single'}}});
    }
    if(u.pathname.endsWith('/ocr/driving-license')){
@@ -105,8 +127,44 @@ useAuthStore().user={username:'license-fixture',realName:'本地测试',role:1};
   releaseOcr();holdOcr=false;await page.waitForTimeout(150);
   assert.equal(await run(()=>window.aiTest.licensePaths.license),'');
   assert.equal(await run(()=>window.aiTest.form.plate),'新车牌');
+  // Select a file through the real upload control while the server still has the old photo.
+  const oldPhoto='/fixture/old-shared.png';
+  snapshot={sessionId:'license-upload-retry',revision:40,phase:'detecting',booking:{},workflow:{},draft:{
+   licensePaths:{license:oldPhoto,licenseGc:'',licenseStitched:oldPhoto},captureThumbs:{license:oldPhoto},
+   aiMarks:{license:oldPhoto},aiContext:{license:{source:oldPhoto,inputSource:oldPhoto,ocrDone:true}},
+  }};
+  await page.evaluate(initial=>window.aiTest.sharedSession.receive(initial),snapshot);
+  await run(()=>window.aiTest.showLicenseDialog=true);
+  const uploadData=await run(()=>{
+   const canvas=document.createElement('canvas');canvas.width=8;canvas.height=8;
+   const ctx=canvas.getContext('2d');ctx.fillStyle='#ac3344';ctx.fillRect(0,0,8,8);
+   return canvas.toDataURL('image/png');
+  });
+  uploadedPhoto=Buffer.from(uploadData.split(',')[1],'base64');
+  await page.getByRole('button',{name:'主行驶证删除',exact:true}).click();
+  await page.getByRole('alertdialog').getByRole('button',{name:'是(Yes)',exact:true}).click();
+  await page.getByText('点击拍摄主行驶证',{exact:true}).click();
+  const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.getByRole('button',{name:'选择照片'}).click()]);
+  await chooser.setFiles({name:'new-license.png',mimeType:'image/png',buffer:uploadedPhoto});
+  await page.waitForFunction(data=>document.querySelector('.license-view img')?.getAttribute('src')===data,uploadData);
+  const cropsBeforeUploadRetry=crops;
+  await Promise.all([
+   page.waitForRequest(req=>req.method()==='PATCH'&&new URL(req.url()).pathname==='/api/inspection-session/current'),
+   page.getByRole('button',{name:'重试',exact:true}).click(),
+  ]);
+  await page.waitForTimeout(950); // 跨过 800ms 自动裁剪定时器，确认同步期间不会另起裁剪。
+  assert.equal(crops,cropsBeforeUploadRetry,'裁剪不能抢在新原图同步之前');
+  assert(firstPhotoSave.some(c=>c.path.join('.')==='licensePaths.license'&&c.value===uploadData&&!c.origin));
+  assert.equal(await page.locator('.license-view img').first().getAttribute('src'),uploadData);
+  releasePhotoSave();await done();
+  assert.equal(crops,cropsBeforeUploadRetry+1);
+  assert(cropUpload.includes(uploadedPhoto),'裁剪请求必须包含新上传照片的内容');
+  assert.equal(await run(()=>window.aiTest.aiContext.license.inputSource),sharedPhoto);
+  await page.waitForFunction(()=>document.querySelector('.session-sync-status')?.textContent==='已同步'||window.aiTest.syncMessage==='已同步');
+  assert.equal(snapshot.draft.licensePaths.license,main);
+  assert.equal(await page.locator('.license-view img').first().getAttribute('src'),main);
   assert.deepEqual(errors,[]);
   assert(!calls.some(p=>/\/booking\/(accept|open|stop|reset)|\/device\/control/.test(p)));
-  console.log(JSON.stringify({result:'PASS',cases:['crop failure keeps originals and OCR fallback','uncropped retry crops then OCR','busy retry disabled','cropped retry runs only OCR','OCR failure retries without recropping','manual plate/phone/weight preserved','dialog photo replacement retries latest image','late OCR discarded after clearing'],crops,ocrs,errors,deviceActions:0},null,2));
- }finally{releaseCrop?.();releaseOcr?.();if(browser)await browser.close();await server.close()}
+  console.log(JSON.stringify({result:'PASS',cases:['crop failure keeps originals and OCR fallback','uncropped retry crops then OCR','busy retry disabled','cropped retry runs only OCR','OCR failure retries without recropping','manual plate/phone/weight preserved','dialog photo replacement retries latest image','late OCR discarded after clearing','file selection persists before fast retry crops'],crops,ocrs,errors,deviceActions:0},null,2));
+ }finally{releaseCrop?.();releaseOcr?.();releasePhotoSave?.();if(browser)await browser.close();await server.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
