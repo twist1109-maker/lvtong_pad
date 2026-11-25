@@ -17,7 +17,7 @@ app.use(pinia);app.use(createRouter({history:createMemoryHistory(),routes:[{path
 useAuthStore().user={username:'ai-sync-audit',realName:'AI同步审计',role:1};app.mount('#app');`;
  const server=await createServer({configFile:false,root,plugins:[vue(),{name:'ai-sync-audit',configureServer(s){s.middlewares.use((req,res,next)=>{
   if(req.url==='/tests/ai/'){res.setHeader('Content-Type','text/html');res.end('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="app"></div><script type="module" src="/audit-fixture.js"></script></body></html>');return;}next();});},resolveId(id){if(id==='/audit-fixture.js')return '\0audit-fixture'},load(id){if(id==='\0audit-fixture')return source}}],resolve:{alias:{'@':root+'/src'}},define:{'import.meta.env.VITE_USE_MOCK':'"true"'},server:{host:'127.0.0.1',port:5196,strictPort:true}});
- await server.listen();const browser=await chromium.launch({executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
+ await server.listen();const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
  const results=[],clients=[],errors=[],forbidden=[];
  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jOj0AAAAASUVORK5CYII=',dataUrl='data:image/png;base64,'+png;
  async function client(flags={}){
@@ -129,11 +129,11 @@ useAuthStore().user={username:'ai-sync-audit',realName:'AI同步审计',role:1};
    result('F08','裁剪仍在等待响应时人工提交成功，不等待AI且旧响应失效',{calls:a.calls});await close(a);
   }
   {
-   const c=await client({crop:true,truck:true});await c.page.evaluate(()=>{const v=window.aiTest;v.form.plate='鄂A12345';v.form.plateColor='0';v.bodyImageUrls={body:'/fixture/body.png',top:'',side:''};v.licensePaths={license:'/fixture/main.png',licenseGc:'',licenseStitched:''}});await waitHeld(c,'truck');await waitHeld(c,'crop');
-   await c.page.evaluate(()=>window.aiTest.doReset());c.release.truck();c.release.crop();await c.page.waitForTimeout(200);
+   const c=await client({crop:true,ocr:true,truck:true});await c.page.evaluate(()=>{const v=window.aiTest;v.form.plate='鄂A12345';v.form.plateColor='0';v.bodyImageUrls={body:'/fixture/body.png',top:'',side:''};v.licensePaths={license:'/fixture/main.png',licenseGc:'',licenseStitched:''}});await waitHeld(c,'truck');await waitHeld(c,'crop');await waitHeld(c,'ocr');
+   await c.page.evaluate(()=>window.aiTest.doReset());c.release.truck();c.release.crop();c.release.ocr();await c.page.waitForTimeout(200);
    const state=await c.page.evaluate(()=>({truck:window.aiTest.form.truckType,container:window.aiTest.form.containerType,license:window.aiTest.licensePaths.license,range:window.aiTest.weightRangeHint}));
-   assert.equal(state.truck,'');assert.equal(state.container,'');assert.equal(state.license,'');assert.equal(state.range,'');assert.equal(c.calls.ocr,0);
-   result('C01','重置后迟到的车型/裁剪结果均丢弃，没有回填新车',state);await close(c);
+   assert.equal(state.truck,'');assert.equal(state.container,'');assert.equal(state.license,'');assert.equal(state.range,'');assert.equal(c.calls.ocr,1);
+   result('C01','重置后迟到的车型/裁剪/OCR结果均丢弃，没有回填新车',state);await close(c);
   }
   {
    const c=await client();await c.page.evaluate(()=>window.aiTest.licensePaths={license:'/fixture/old-main.png',licenseGc:'',licenseStitched:''});

@@ -602,7 +602,8 @@ const emptyAiMarks = (): Record<AiField, string> => ({ plate: '', truckType: '',
 const aiMarks = ref(emptyAiMarks())
 type ManualAiField = 'plate' | 'truckType' | 'containerType' | 'loadRate'
 const manualFields = ref<Partial<Record<ManualAiField, boolean>>>({})
-const aiContext = ref<Record<string, { source: string; plateSource?: string; stitchedSource?: string; inputSource?: string; hangSource?: string; inputHangSource?: string; container?: string; wheelCount?: number; baseRevision?: number; ocrDone?: boolean }>>({})
+type AiContext = { source: string; plateSource?: string; stitchedSource?: string; inputSource?: string; hangSource?: string; inputHangSource?: string; ocrSource?: string; container?: string; wheelCount?: number; baseRevision?: number; ocrDone?: boolean }
+const aiContext = ref<Record<string, AiContext>>({})
 let applyingAiField = false
 let aiResultsPaused = false
 function manualField(field: ManualAiField) { manualFields.value[field] = true; aiMarks.value[field] = '' }
@@ -1532,9 +1533,19 @@ async function srcToFileForAi(src: string, filename: string): Promise<File> {
   return new File([blob], filename, { type: blob.type || 'image/jpeg' })
 }
 
-/** 行驶证 OCR：填车牌（仅空时）+ 出口称重区间提示 */
-async function runLicenseOcrSilent(imageSrc: string, seq: number) {
-  if (!imageSrc) return
+/** 行驶证 OCR：回填车牌和出口称重参考，返回识别问题供调用方显示。 */
+async function runLicenseOcrSilent(imageSrc: string, seq: number, original?: AiContext) {
+  const isCurrent = () => seq === aiLicenseCropSeq && !aiResultsPaused
+  const markOcrDone = () => {
+    if (original) original.ocrDone = true
+    const context = aiContext.value.license
+    if (context?.source === licensePaths.value.license &&
+      (context.hangSource || '') === licensePaths.value.licenseGc) {
+      context.ocrDone = true
+    } else if (original) {
+      aiContext.value.license = { ...original }
+    }
+  }
   try {
     const fd = new FormData()
     fd.append('image', await srcToFileForAi(imageSrc, 'license_ocr.jpg'))
@@ -1572,10 +1583,10 @@ async function runLicenseOcrSilent(imageSrc: string, seq: number) {
     if (!res.ok || json.code !== 0 || !json.data) {
       throw new Error(json.message || `OCR失败 HTTP ${res.status}`)
     }
-    if (seq !== aiLicenseCropSeq || aiResultsPaused) return
+    if (!isCurrent()) return ''
     const d = json.data
     const plate = String(d.plate_number || '').trim()
-    if (aiContext.value.license) aiContext.value.license.ocrDone = true
+    markOcrDone()
     if (plate && canFillAi('plate')) {
       setAiField('plate', plate)
       if (aiContext.value.license) aiContext.value.license.plateSource = licensePaths.value.license
@@ -1589,19 +1600,34 @@ async function runLicenseOcrSilent(imageSrc: string, seq: number) {
     }
     aiMarks.value.weightRange = weightRangeHint.value
     const missing = [!plate ? '车牌' : '', !weightRangeHint.value ? '称重参考范围' : ''].filter(Boolean)
-    if (missing.length) {
-      licenseAiError.value = true
-      licenseAiStatus.value = `未识别到${missing.join('、')}，可重试；已识别字段已标AI`
-    } else if (!licenseAiError.value) licenseAiStatus.value = '裁剪、OCR已完成'
     console.info(
       `[OCR行驶证] hdzzl=${d.hdzzl ?? '-'} zzl=${d.zzl ?? '-'} range=${weightRangeHint.value || '-'}`,
     )
+    return missing.length ? `未识别到${missing.join('、')}，可重试；已识别字段已标AI` : ''
   } catch (e) {
-    if (seq !== aiLicenseCropSeq) return
-    licenseAiError.value = true
-    licenseAiStatus.value = 'OCR未成功，请检查同车正、副页是否清晰后重试'
-    if (aiContext.value.license) aiContext.value.license.ocrDone = true
+    if (!isCurrent()) return ''
+    markOcrDone()
     console.warn('[OCR行驶证]', e instanceof Error ? e.message : e)
+    return 'OCR未成功，请检查同车正、副页是否清晰后重试'
+  }
+}
+
+function licenseOcrSource(main: string) {
+  const context = aiContext.value.license
+  return context?.source === main ? context.ocrSource || context.inputSource || main : main
+}
+
+async function retryLicenseOcr(main: string, seq: number) {
+  aiLicenseCropBusy.value = true
+  licenseAiError.value = false
+  licenseAiStatus.value = '正在OCR识别…'
+  try {
+    const issue = await runLicenseOcrSilent(licenseOcrSource(main), seq)
+    if (seq !== aiLicenseCropSeq || aiResultsPaused) return
+    licenseAiError.value = !!issue
+    licenseAiStatus.value = issue || '裁剪、OCR已完成'
+  } finally {
+    if (seq === aiLicenseCropSeq) aiLicenseCropBusy.value = false
   }
 }
 
@@ -1631,9 +1657,38 @@ async function runAiLicenseCropSilent(mainSrc: string, hangSrc: string, seq: num
     mainSrc = licensePaths.value.license
     hangSrc = licensePaths.value.licenseGc
   }
-  const licenseBaseRevision = sharedSession.snapshot?.revision ?? 0
-  const plateSource = aiContext.value.license?.plateSource ?? aiContext.value.license?.source ?? ''
-  licenseAiStatus.value = '正在裁剪行驶证…'
+  const previous = aiContext.value.license
+  const ocrSource = licenseOcrSource(mainSrc)
+  const original: AiContext = {
+    source: mainSrc,
+    hangSource: hangSrc,
+    inputSource: mainSrc,
+    inputHangSource: hangSrc,
+    plateSource: previous?.plateSource ?? previous?.source ?? '',
+    baseRevision: sharedSession.snapshot?.revision ?? 0,
+    ...(ocrSource !== mainSrc ? { ocrSource } : {}),
+  }
+  licenseAiStatus.value = '正在裁剪和识别行驶证…'
+  // OCR 直接使用主证原图，与裁剪并行；主挂拼接只用于展示和保存。
+  try {
+    const [cropped, ocrIssue] = await Promise.all([
+      applyLicenseCrop(original, seq),
+      runLicenseOcrSilent(ocrSource, seq, original),
+    ])
+    if (seq !== aiLicenseCropSeq || aiResultsPaused) return
+    licenseAiError.value = !cropped || !!ocrIssue
+    if (cropped) licenseAiStatus.value = ocrIssue || '裁剪、OCR已完成'
+    else licenseAiStatus.value = ocrIssue
+      ? `裁剪未成功，保留原图；${ocrIssue}`
+      : '裁剪未成功，OCR已完成；可重试裁剪'
+  } finally {
+    if (seq === aiLicenseCropSeq) aiLicenseCropBusy.value = false
+  }
+}
+
+async function applyLicenseCrop(original: AiContext, seq: number) {
+  const mainSrc = original.source
+  const hangSrc = original.hangSource || ''
   console.info(
     '[AI行驶证裁剪] 开始',
     hangSrc ? '主+挂' : '仅主证',
@@ -1674,20 +1729,28 @@ async function runAiLicenseCropSilent(mainSrc: string, hangSrc: string, seq: num
         mode?: string
       }
     }
-    if (seq !== aiLicenseCropSeq || aiResultsPaused) return
+    if (seq !== aiLicenseCropSeq || aiResultsPaused) return false
     if (!res.ok || json.code !== 0 || !json.data?.imageDataUrl) {
       throw new Error(json.message || `AI 裁剪失败（HTTP ${res.status}）`)
     }
 
     const d = json.data
-    aiContext.value.license = { source: d.mainDataUrl || d.imageDataUrl || mainSrc, plateSource, stitchedSource: d.imageDataUrl || '', hangSource: d.hangDataUrl || hangSrc || '', inputSource: mainSrc, inputHangSource: hangSrc, baseRevision: licenseBaseRevision }
-    aiMarks.value.license = d.mainDataUrl ? aiContext.value.license.source : ''
-    aiMarks.value.licenseGc = d.hangDataUrl ? (aiContext.value.license.hangSource || '') : ''
-    licensePaths.value = {
+    const paths = {
       license: d.mainDataUrl || d.imageDataUrl || mainSrc,
       licenseGc: d.hangDataUrl || hangSrc || '',
       licenseStitched: d.imageDataUrl || '',
     }
+    const context = aiContext.value.license
+    const plateSource = context?.plateSource ?? original.plateSource
+    aiContext.value.license = {
+      ...original,
+      source: paths.license,
+      hangSource: paths.licenseGc,
+      stitchedSource: paths.licenseStitched,
+      plateSource: plateSource === mainSrc ? paths.license : plateSource,
+      ocrDone: !!original.ocrDone,
+    }
+    licensePaths.value = paths
     aiMarks.value.license = d.mainDataUrl ? licensePaths.value.license : ''
     aiMarks.value.licenseGc = d.hangDataUrl ? licensePaths.value.licenseGc : ''
     captureThumbs.value.license =
@@ -1695,24 +1758,12 @@ async function runAiLicenseCropSilent(mainSrc: string, hangSrc: string, seq: num
     // 成功后记 key，避免对裁剪结果再次触发
     aiLicenseCropLastKey = `${licensePaths.value.license}||${licensePaths.value.licenseGc}`
     console.info('[AI行驶证裁剪] 静默完成', d.mode || '')
-    licenseAiStatus.value = '裁剪完成，正在OCR识别…'
-    // 主车正、副页作为一张输入；主挂拼接图仅用于展示和保存。
-    await runLicenseOcrSilent(licensePaths.value.license, seq)
+    return true
   } catch (e) {
-    if (seq !== aiLicenseCropSeq) return
-    licenseAiError.value = true
-    licenseAiStatus.value = '裁剪未成功，保留原图；正在尝试OCR…'
+    if (seq !== aiLicenseCropSeq || aiResultsPaused) return false
     aiLicenseCropLastKey = `${mainSrc}||${hangSrc}`
     console.warn('[AI行驶证裁剪]', e instanceof Error ? e.message : e)
-    aiContext.value.license = { source: mainSrc, plateSource, hangSource: hangSrc, inputSource: mainSrc, inputHangSource: hangSrc, baseRevision: licenseBaseRevision }
-    await runLicenseOcrSilent(mainSrc, seq)
-    if (seq === aiLicenseCropSeq && !licenseAiStatus.value.startsWith('OCR未成功')) {
-      licenseAiStatus.value = licenseAiStatus.value.startsWith('未识别到')
-        ? `裁剪未成功；${licenseAiStatus.value}`
-        : '裁剪未成功，OCR已完成；可重试裁剪'
-    }
-  } finally {
-    if (seq === aiLicenseCropSeq) aiLicenseCropBusy.value = false
+    return false
   }
 }
 
@@ -1761,10 +1812,7 @@ watch(
       aiLicenseCropLastKey = `${main}||${hang}`
       // 原终端在裁剪后退出，新页面只补做尚未完成的OCR，不再次裁剪。
       if (!aiContext.value.license.ocrDone && !aiMarks.value.weightRange && !aiLicenseCropBusy.value && !aiResultsPaused) {
-        const seq = ++aiLicenseCropSeq
-        aiLicenseCropBusy.value = true
-        licenseAiStatus.value = '正在OCR识别…'
-        void runLicenseOcrSilent(main, seq).finally(() => { if (seq === aiLicenseCropSeq) aiLicenseCropBusy.value = false })
+        void retryLicenseOcr(main, ++aiLicenseCropSeq)
       }
       return
     }
@@ -1808,14 +1856,7 @@ async function retryLicenseAi(payload?: { license: string; licenseGc: string; li
     return
   }
   // 保留裁剪图和裁剪标记；已裁剪时只重试 OCR。
-  aiLicenseCropBusy.value = true
-  licenseAiError.value = false
-  licenseAiStatus.value = '正在OCR识别…'
-  try {
-    await runLicenseOcrSilent(main, seq)
-  } finally {
-    if (seq === aiLicenseCropSeq) aiLicenseCropBusy.value = false
-  }
+  await retryLicenseOcr(main, seq)
 }
 
 /** 仅用于非阻塞状态提示，AI不是最终提交的前置条件。 */

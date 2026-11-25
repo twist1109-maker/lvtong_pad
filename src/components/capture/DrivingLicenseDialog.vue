@@ -36,7 +36,7 @@ const edited = { main: false, gc: false }
 const retryHint = computed(() => props.mainAiCropped && license.value === props.licenseSrc &&
   (!licenseGc.value || (props.hangAiCropped && licenseGc.value === props.licenseGcSrc))
   ? '已裁剪，重试将重新识别文字'
-  : '重试时先自动裁剪，再识别文字；裁剪失败会保留原图')
+  : '重试时同时裁剪和识别原图；裁剪失败会保留原图')
 function onRetryAi() {
   if (props.aiBusy || !license.value) return
   // 交给主页处理后，继续接收新的裁剪结果。
