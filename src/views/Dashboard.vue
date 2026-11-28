@@ -602,7 +602,7 @@ const emptyAiMarks = (): Record<AiField, string> => ({ plate: '', truckType: '',
 const aiMarks = ref(emptyAiMarks())
 type ManualAiField = 'plate' | 'truckType' | 'containerType' | 'loadRate'
 const manualFields = ref<Partial<Record<ManualAiField, boolean>>>({})
-type AiContext = { source: string; plateSource?: string; stitchedSource?: string; inputSource?: string; hangSource?: string; inputHangSource?: string; ocrSource?: string; container?: string; wheelCount?: number; baseRevision?: number; ocrDone?: boolean }
+type AiContext = { source: string; plateSource?: string; stitchedSource?: string; inputSource?: string; hangSource?: string; inputHangSource?: string; ocrSource?: string; hangOcrSource?: string; container?: string; wheelCount?: number; baseRevision?: number; ocrDone?: boolean }
 const aiContext = ref<Record<string, AiContext>>({})
 let applyingAiField = false
 let aiResultsPaused = false
@@ -610,7 +610,7 @@ function manualField(field: ManualAiField) { manualFields.value[field] = true; a
 function hasAiMark(field: AiField, value: string) {
   if ((field === 'truckType' || field === 'containerType') && aiContext.value.truck?.source !== bodyImageUrls.value.body) return false
   if (field === 'plate' && (aiContext.value.license?.plateSource ?? aiContext.value.license?.source) !== licensePaths.value.license) return false
-  if (field === 'weightRange' && aiContext.value.license?.source !== licensePaths.value.license) return false
+  if (field === 'weightRange' && value !== weightRangeHint.value) return false
   if (field === 'loadRate' && (aiContext.value.load?.source !== aiLoadRateImage.value || aiContext.value.load?.container !== form.value.containerType)) return false
   return !!value && aiMarks.value[field] === value
 }
@@ -1506,8 +1506,30 @@ watch(() => goodsInputKey(currentGoodsPhotos(), aiLoadRateImage.value || ''), sc
 
 const licensePaths = ref({ license: '', licenseGc: '', licenseStitched: '' })
 
-/** OCR 出口称重提示区间，如 "(7920-18900)"；空则不显示 */
-const weightRangeHint = ref('')
+function currentLicenseContext() {
+  const context = aiContext.value.license
+  return context?.source === licensePaths.value.license && (context.hangSource || '') === licensePaths.value.licenseGc
+    ? context
+    : undefined
+}
+
+// 同步草稿保留未舍入的边界，主挂车区间必须来自两张当前证照。
+const weightRangeHint = computed(() => {
+  const context = currentLicenseContext()
+  if (!context || context.ocrDone === false || (licensePaths.value.licenseGc && !context.hangOcrSource)) return ''
+  return aiMarks.value.weightRange
+})
+const weightBounds = computed(() => {
+  const match = /^\((\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\)$/.exec(weightRangeHint.value)
+  if (!match) return null
+  const min = Number(match[1])
+  const max = Number(match[2])
+  return Number.isFinite(max) && min > 0 && min < max ? { min, max } : null
+})
+const weightRangeDisplay = computed(() => {
+  const bounds = weightBounds.value
+  return bounds ? `(${bounds.min.toFixed(1)}-${bounds.max.toFixed(1)})` : ''
+})
 
 /** 手动出口称重：仅允许非负整数（kg）；空与纯整数不提示 */
 const weightInputError = computed(() => {
@@ -1515,6 +1537,13 @@ const weightInputError = computed(() => {
   if (!raw) return ''
   if (/^\d+$/.test(raw)) return ''
   return '出口称重需为整数（kg），请勿输入小数'
+})
+const weightRangeStatus = computed(() => {
+  const bounds = weightBounds.value
+  const raw = String(form.value.weight ?? '').trim()
+  if (!bounds || !raw || weightInputError.value) return ''
+  const weight = Number(raw)
+  return weight >= bounds.min && weight <= bounds.max ? 'in-range' : 'out-of-range'
 })
 
 /** AI 行驶证裁剪（静默）：主行驶证到位后自动调用；可带挂车证一起裁 */
@@ -1534,28 +1563,35 @@ async function srcToFileForAi(src: string, filename: string): Promise<File> {
 }
 
 /** 行驶证 OCR：回填车牌和出口称重参考，返回识别问题供调用方显示。 */
-async function runLicenseOcrSilent(imageSrc: string, seq: number, original?: AiContext) {
-  const isCurrent = () => seq === aiLicenseCropSeq && !aiResultsPaused
+async function runLicenseOcrSilent(sources: ReturnType<typeof licenseOcrSources>, seq: number, original?: AiContext) {
+  const { main: mainSrc, hang: hangSrc } = sources
+  const isCurrent = () => licenseAiIsCurrent(seq, sources)
   const markOcrDone = () => {
     if (original) original.ocrDone = true
-    const context = aiContext.value.license
-    if (context?.source === licensePaths.value.license &&
-      (context.hangSource || '') === licensePaths.value.licenseGc) {
+    const context = currentLicenseContext()
+    if (context) {
       context.ocrDone = true
+      if (hangSrc) context.hangOcrSource = hangSrc
     } else if (original) {
       aiContext.value.license = { ...original }
     }
   }
   try {
     const fd = new FormData()
-    fd.append('image', await srcToFileForAi(imageSrc, 'license_ocr.jpg'))
+    const [mainFile, hangFile] = await Promise.all([
+      srcToFileForAi(mainSrc, 'license_ocr.jpg'),
+      hangSrc ? srcToFileForAi(hangSrc, 'hang_license_ocr.jpg') : null,
+    ])
+    if (!isCurrent()) return ''
+    fd.append('image', mainFile)
+    if (hangFile) fd.append('hang_image', hangFile)
     const token =
       localStorage.getItem('lvtong_token') || sessionStorage.getItem('lvtong_token')
     const headers: Record<string, string> = {}
     if (token) headers.Authorization = `Bearer ${token}`
 
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 60000)
+    const timer = setTimeout(() => controller.abort(), hangFile ? 155000 : 60000)
     let res: Response
     try {
       res = await fetch(`${appConfig.apiBaseUrl}/imaging/ocr/driving-license`, {
@@ -1573,11 +1609,10 @@ async function runLicenseOcrSilent(imageSrc: string, seq: number, original?: AiC
       message?: string
       data?: {
         plate_number?: string
-        hdzzl?: string
-        zzl?: string
         weight_min?: number
         weight_max?: number
-        weight_range_text?: string
+        weight_range_scope?: string
+        weight_range_error?: string
       }
     }
     if (!res.ok || json.code !== 0 || !json.data) {
@@ -1593,37 +1628,46 @@ async function runLicenseOcrSilent(imageSrc: string, seq: number, original?: AiC
       void applyPlateHistory(plate)
       console.info('[OCR行驶证] 已填车牌', plate)
     }
-    if (d.weight_min && d.weight_max) {
-      weightRangeHint.value = `(${d.weight_min}-${d.weight_max})`
-    } else if (d.weight_range_text) {
-      weightRangeHint.value = d.weight_range_text
-    }
-    aiMarks.value.weightRange = weightRangeHint.value
+    const { weight_min: min, weight_max: max } = d
+    aiMarks.value.weightRange = (!hangSrc || d.weight_range_scope === 'combination') &&
+      typeof min === 'number' && typeof max === 'number' && Number.isFinite(max) && min > 0 && min < max
+      ? `(${min}-${max})`
+      : ''
+    if (d.weight_range_error) return d.weight_range_error
     const missing = [!plate ? '车牌' : '', !weightRangeHint.value ? '称重参考范围' : ''].filter(Boolean)
-    console.info(
-      `[OCR行驶证] hdzzl=${d.hdzzl ?? '-'} zzl=${d.zzl ?? '-'} range=${weightRangeHint.value || '-'}`,
-    )
     return missing.length ? `未识别到${missing.join('、')}，可重试；已识别字段已标AI` : ''
   } catch (e) {
     if (!isCurrent()) return ''
     markOcrDone()
+    aiMarks.value.weightRange = ''
     console.warn('[OCR行驶证]', e instanceof Error ? e.message : e)
-    return 'OCR未成功，请检查同车正、副页是否清晰后重试'
+    return hangSrc ? 'OCR未成功，请检查主车和挂车行驶证的正、副页后重试' : 'OCR未成功，请检查同车正、副页是否清晰后重试'
   }
 }
 
-function licenseOcrSource(main: string) {
+function licenseOcrSources(main: string, hang: string) {
   const context = aiContext.value.license
-  return context?.source === main ? context.ocrSource || context.inputSource || main : main
+  return {
+    main: context?.source === main ? context.ocrSource || context.inputSource || main : main,
+    hang: hang && context?.hangSource === hang ? context.hangOcrSource || context.inputHangSource || hang : hang,
+  }
 }
 
-async function retryLicenseOcr(main: string, seq: number) {
+function licenseAiIsCurrent(seq: number, sources: ReturnType<typeof licenseOcrSources>) {
+  if (seq !== aiLicenseCropSeq || aiResultsPaused) return false
+  const current = licenseOcrSources(licensePaths.value.license, licensePaths.value.licenseGc)
+  return current.main === sources.main && current.hang === sources.hang
+}
+
+async function retryLicenseOcr(main: string, hang: string, seq: number) {
   aiLicenseCropBusy.value = true
   licenseAiError.value = false
+  aiMarks.value.weightRange = ''
   licenseAiStatus.value = '正在OCR识别…'
   try {
-    const issue = await runLicenseOcrSilent(licenseOcrSource(main), seq)
-    if (seq !== aiLicenseCropSeq || aiResultsPaused) return
+    const sources = licenseOcrSources(main, hang)
+    const issue = await runLicenseOcrSilent(sources, seq)
+    if (!licenseAiIsCurrent(seq, sources)) return
     licenseAiError.value = !!issue
     licenseAiStatus.value = issue || '裁剪、OCR已完成'
   } finally {
@@ -1658,7 +1702,7 @@ async function runAiLicenseCropSilent(mainSrc: string, hangSrc: string, seq: num
     hangSrc = licensePaths.value.licenseGc
   }
   const previous = aiContext.value.license
-  const ocrSource = licenseOcrSource(mainSrc)
+  const sources = licenseOcrSources(mainSrc, hangSrc)
   const original: AiContext = {
     source: mainSrc,
     hangSource: hangSrc,
@@ -1666,16 +1710,17 @@ async function runAiLicenseCropSilent(mainSrc: string, hangSrc: string, seq: num
     inputHangSource: hangSrc,
     plateSource: previous?.plateSource ?? previous?.source ?? '',
     baseRevision: sharedSession.snapshot?.revision ?? 0,
-    ...(ocrSource !== mainSrc ? { ocrSource } : {}),
+    ...(sources.main !== mainSrc ? { ocrSource: sources.main } : {}),
+    ...(sources.hang ? { hangOcrSource: sources.hang } : {}),
   }
   licenseAiStatus.value = '正在裁剪和识别行驶证…'
-  // OCR 直接使用主证原图，与裁剪并行；主挂拼接只用于展示和保存。
+  // 主、挂 OCR 各用自己的原图，与裁剪并行。
   try {
     const [cropped, ocrIssue] = await Promise.all([
-      applyLicenseCrop(original, seq),
-      runLicenseOcrSilent(ocrSource, seq, original),
+      applyLicenseCrop(original, seq, sources),
+      runLicenseOcrSilent(sources, seq, original),
     ])
-    if (seq !== aiLicenseCropSeq || aiResultsPaused) return
+    if (!licenseAiIsCurrent(seq, sources)) return
     licenseAiError.value = !cropped || !!ocrIssue
     if (cropped) licenseAiStatus.value = ocrIssue || '裁剪、OCR已完成'
     else licenseAiStatus.value = ocrIssue
@@ -1686,7 +1731,7 @@ async function runAiLicenseCropSilent(mainSrc: string, hangSrc: string, seq: num
   }
 }
 
-async function applyLicenseCrop(original: AiContext, seq: number) {
+async function applyLicenseCrop(original: AiContext, seq: number, sources: ReturnType<typeof licenseOcrSources>) {
   const mainSrc = original.source
   const hangSrc = original.hangSource || ''
   console.info(
@@ -1729,15 +1774,15 @@ async function applyLicenseCrop(original: AiContext, seq: number) {
         mode?: string
       }
     }
-    if (seq !== aiLicenseCropSeq || aiResultsPaused) return false
+    if (!licenseAiIsCurrent(seq, sources)) return false
     if (!res.ok || json.code !== 0 || !json.data?.imageDataUrl) {
       throw new Error(json.message || `AI 裁剪失败（HTTP ${res.status}）`)
     }
 
     const d = json.data
     const paths = {
-      license: d.mainDataUrl || d.imageDataUrl || mainSrc,
-      licenseGc: d.hangDataUrl || hangSrc || '',
+      license: d.mainDataUrl || (hangSrc ? '' : d.imageDataUrl) || mainSrc,
+      licenseGc: hangSrc ? d.hangDataUrl || hangSrc : '',
       licenseStitched: d.imageDataUrl || '',
     }
     const context = aiContext.value.license
@@ -1760,7 +1805,7 @@ async function applyLicenseCrop(original: AiContext, seq: number) {
     console.info('[AI行驶证裁剪] 静默完成', d.mode || '')
     return true
   } catch (e) {
-    if (seq !== aiLicenseCropSeq || aiResultsPaused) return false
+    if (!licenseAiIsCurrent(seq, sources)) return false
     aiLicenseCropLastKey = `${mainSrc}||${hangSrc}`
     console.warn('[AI行驶证裁剪]', e instanceof Error ? e.message : e)
     return false
@@ -1773,7 +1818,6 @@ function scheduleAiLicenseCrop() {
   if (currentKey === aiLicenseCropLastKey) return
   const seq = ++aiLicenseCropSeq
   aiLicenseCropBusy.value = false
-  weightRangeHint.value = ''
   // 保留旧AI车牌的归属；plateSource用于隐藏与新证照不匹配的旧标记。
   aiMarks.value.weightRange = ''
   aiMarks.value.license = ''
@@ -1808,11 +1852,13 @@ watch(
     // 等待原图同步的裁剪任务会使用确认后的共享URL，无需另起任务。
     if (main && aiLicenseSourceSyncSeq === aiLicenseCropSeq) return
     // 裁剪图的data/blob地址规范成共享URL后，沿用现有识别结果。
-    if (aiContext.value.license?.source === main && (aiContext.value.license.hangSource || '') === hang) {
+    const context = main ? currentLicenseContext() : undefined
+    if (context) {
       aiLicenseCropLastKey = `${main}||${hang}`
       // 原终端在裁剪后退出，新页面只补做尚未完成的OCR，不再次裁剪。
-      if (!aiContext.value.license.ocrDone && !aiMarks.value.weightRange && !aiLicenseCropBusy.value && !aiResultsPaused) {
-        void retryLicenseOcr(main, ++aiLicenseCropSeq)
+      const needsOcr = (hang && !context.hangOcrSource) || (!context.ocrDone && !weightRangeHint.value)
+      if (needsOcr && !aiLicenseCropBusy.value && !aiResultsPaused) {
+        void retryLicenseOcr(main, hang, ++aiLicenseCropSeq)
       }
       return
     }
@@ -1820,7 +1866,6 @@ watch(
       aiLicenseCropLastKey = ''
       aiLicenseCropSeq++
       aiLicenseCropBusy.value = false
-      weightRangeHint.value = ''
       licenseAiStatus.value = ''
       aiMarks.value.weightRange = ''; aiMarks.value.license = ''; aiMarks.value.licenseGc = ''
       return
@@ -1849,14 +1894,13 @@ async function retryLicenseAi(payload?: { license: string; licenseGc: string; li
   const alreadyCropped = hasAiMark('license', main) && (!hang || hasAiMark('licenseGc', hang))
   const seq = ++aiLicenseCropSeq
   aiLicenseCropLastKey = `${main}||${hang}`
-  weightRangeHint.value = ''
   aiMarks.value.weightRange = ''
   if (!alreadyCropped) {
     await runAiLicenseCropSilent(main, hang, seq)
     return
   }
   // 保留裁剪图和裁剪标记；已裁剪时只重试 OCR。
-  await retryLicenseOcr(main, seq)
+  await retryLicenseOcr(main, hang, seq)
 }
 
 /** 仅用于非阻塞状态提示，AI不是最终提交的前置条件。 */
@@ -2198,7 +2242,6 @@ function doReset() {
   cropGoodsImages.clear()
   submitRemark.value = ''
   licensePaths.value = { license: '', licenseGc: '', licenseStitched: '' }
-  weightRangeHint.value = ''
   aiLicenseCropLastKey = ''
   bodyView.value = 'body'
   bodyImageUrls.value = { body: '', top: '', side: '' }
@@ -2643,8 +2686,6 @@ const sharedSession = new InspectionSessionSync({
     if (draft.captureLists) captureLists.value = { ...captureLists.value, ...(draft.captureLists as typeof captureLists.value) }
     if (draft.licensePaths) licensePaths.value = { ...licensePaths.value, ...(draft.licensePaths as typeof licensePaths.value) }
     aiMarks.value = { ...emptyAiMarks(), ...((draft.aiMarks || {}) as Partial<Record<AiField, string>>) }
-    weightRangeHint.value = aiContext.value.license?.source === licensePaths.value.license ? aiMarks.value.weightRange : ''
-    if (aiContext.value.license?.source !== licensePaths.value.license) aiMarks.value.weightRange = ''
     if ('passcode' in draft) passcode.value = draft.passcode as typeof passcode.value
     // 刷新恢复和仅收到共享快照时也补查历史，不依赖后续扫码通知。
     if (restoreHistory || form.value.plate !== previousPlate) void applyPlateHistory(form.value.plate)
@@ -3626,12 +3667,16 @@ const anyDialogOpen = computed(
                 <input
                   v-model="form.weight"
                   class="field-input"
-                  :class="{ 'field-input-err': weightInputError }"
+                  :class="{
+                    'field-input-err': weightInputError,
+                    'weight-in-range': weightRangeStatus === 'in-range',
+                    'weight-out-of-range': weightRangeStatus === 'out-of-range',
+                  }"
                   placeholder="出口称重（kg）"
                   title="出口称重需为整数（kg）"
                 />
                 <span v-if="weightInputError" class="field-err-text">{{ weightInputError }}</span>
-                <span v-if="weightRangeHint" class="weight-hint"><AiMark v-if="hasAiMark('weightRange', weightRangeHint)" text="AI参考" title="根据OCR重量字段计算的参考范围，并非实际称重" /> {{ weightRangeHint }} kg</span>
+                <span v-if="weightRangeDisplay" class="weight-hint"><AiMark text="AI参考" title="根据OCR重量字段计算的参考范围，并非实际称重" /> {{ weightRangeDisplay }} kg</span>
               </div>
               <span class="col-gap" />
               <label class="col-right">查验次数：</label>
@@ -4424,6 +4469,9 @@ const anyDialogOpen = computed(
   line-height: 1.3;
   color: #dc2626;
 }
+
+.weight-in-range { color: #15803d; }
+.weight-out-of-range { color: #dc2626; }
 
 .load-rate-hint {
   color: #64748b;

@@ -27,14 +27,15 @@ useAuthStore().user={username:'license-fixture',realName:'本地测试',role:1};
   page.on('pageerror',e=>errors.push(e.message));
   const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jOj0AAAAASUVORK5CYII=';
   const main='data:image/png;base64,'+png,hang=main+'#hang';
-  let crops=0,ocrs=0,cropFail=true,ocrFail=false,holdCrop=false,holdOcr=false;
+  const trailerPhoto=Buffer.concat([Buffer.from(png,'base64'),Buffer.from('trailer-original')]);
+  let crops=0,ocrs=0,cropFail=true,hangOcrFail=false,holdCrop=false,holdOcr=false;
   let snapshot, uploadedPhoto, firstPhotoSave, cropUpload, ocrUpload;
   const sharedPhoto='/fixture/uploaded-shared.png';
   const calls=[];
   await page.route('**/*',async route=>{
    const u=new URL(route.request().url());
    if(u.hostname!=='127.0.0.1')return route.abort();
-   if(u.pathname.startsWith('/fixture/'))return route.fulfill({contentType:'image/png',body:u.pathname===sharedPhoto?uploadedPhoto:Buffer.from(png,'base64')});
+   if(u.pathname.startsWith('/fixture/'))return route.fulfill({contentType:'image/png',body:u.pathname===sharedPhoto?uploadedPhoto:u.pathname.endsWith('hang.png')?trailerPhoto:Buffer.from(png,'base64')});
    if(!u.pathname.startsWith('/api/')&&!u.pathname.startsWith('/mtx/'))return route.continue();
    calls.push(u.pathname);
    if(u.pathname==='/api/inspection-session/current'&&snapshot){
@@ -68,8 +69,11 @@ useAuthStore().user={username:'license-fixture',realName:'本地测试',role:1};
     ocrs++;
     ocrUpload=route.request().postDataBuffer();
     if(holdOcr)await new Promise(resolve=>releaseOcr=resolve);
-    if(ocrFail)return route.fulfill({status:502,json:{code:502,message:'fixture OCR unavailable'}});
-    return route.fulfill({json:{code:0,data:{plate_number:'鄂A12345',weight_min:13000,weight_max:16800}}});
+    const hasHang=ocrUpload.includes(Buffer.from('name="hang_image"'));
+    const range=hasHang
+     ? {weight_range_scope:'combination',...(hangOcrFail?{weight_range_error:'挂车行驶证OCR未成功，请重试'}:{weight_min:39000.02,weight_max:46850.05})}
+     : {weight_min:13000,weight_max:16800};
+    return route.fulfill({json:{code:0,data:{plate_number:'鄂A12345',...range}}});
    }
    if(u.pathname==='/api/dict/products')return route.fulfill({json:{code:0,data:{items:[],total:0}}});
    if(u.pathname.endsWith('/ai-status'))return route.fulfill({json:{code:0,data:{status:'ready'}}});
@@ -88,7 +92,8 @@ useAuthStore().user={username:'license-fixture',realName:'本地测试',role:1};
   cropFail=false;holdCrop=true;
   await page.getByRole('button',{name:'重试',exact:true}).click();
   await page.waitForFunction(()=>window.aiTest.licenseAiStatus==='正在裁剪和识别行驶证…');
-  await page.waitForFunction(()=>window.aiTest.weightRangeHint==='(13000-16800)');
+  await page.waitForFunction(()=>window.aiTest.weightRangeHint==='(39000.02-46850.05)');
+  assert(ocrUpload.includes(trailerPhoto),'挂车 OCR 必须发送挂车原图');
   assert.equal(await page.getByRole('button',{name:'处理中…',exact:true}).isDisabled(),true);
   assert.equal(ocrs,2,'裁剪响应挂起时 OCR 已经完成');
   assert.equal(await run(()=>window.aiTest.licensePaths.license),'/fixture/main.png');
@@ -99,6 +104,13 @@ useAuthStore().user={username:'license-fixture',realName:'本地测试',role:1};
   assert.equal(await run(()=>window.aiTest.aiContext.license.plateSource),main);
   assert.equal(await run(()=>window.aiTest.aiContext.license.ocrDone),true);
   assert.match(await page.locator('.license-ai-message').textContent(),/已裁剪，重试将重新识别文字/);
+  assert.equal(await page.locator('.weight-hint .ai-mark').innerText(),'AI参考');
+  assert.match(await page.locator('.weight-hint').textContent(),/39000\.0-46850\.1/);
+  const weight=page.getByPlaceholder('出口称重（kg）');
+  for(const [value, color] of [['39000','rgb(220, 38, 38)'],['39001','rgb(21, 128, 61)'],['46850','rgb(21, 128, 61)'],['46851','rgb(220, 38, 38)']]){
+   await page.evaluate(value=>{window.aiTest.form.weight=value},value);
+   assert.equal(await weight.evaluate(el=>getComputedStyle(el).color),color);
+  }
   // Already-cropped images retry OCR only; preserve manually confirmed fields.
   await run(()=>{const v=window.aiTest;v.onPlateConfirm('鄂B88888',v.form.plateColor);v.form.phone='13800000000';v.form.weight='15500'});
   await page.getByRole('button',{name:'重试',exact:true}).click();await done();
@@ -107,12 +119,15 @@ useAuthStore().user={username:'license-fixture',realName:'本地测试',role:1};
   assert.equal(await run(()=>window.aiTest.form.phone),'13800000000');
   assert.equal(await run(()=>window.aiTest.form.weight),'15500');
   assert.equal(await page.locator('.group-title .ai-mark').count(),2);
-  ocrFail=true;
+  hangOcrFail=true;
   await page.getByRole('button',{name:'重试',exact:true}).click();
-  await page.waitForFunction(()=>window.aiTest.licenseAiStatus.startsWith('OCR未成功')&&!window.aiTest.aiLicenseCropBusy);
+  await page.waitForFunction(()=>window.aiTest.licenseAiStatus.startsWith('挂车行驶证OCR未成功')&&!window.aiTest.aiLicenseCropBusy);
   assert.equal(crops,2);assert.equal(ocrs,4);
-  ocrFail=false;
+  assert.equal(await page.locator('.weight-hint').count(),0);
+  assert(!/weight-out-of-range|weight-in-range/.test(await weight.getAttribute('class')));
+  hangOcrFail=false;
   await page.getByRole('button',{name:'重试',exact:true}).click();await done();
+  assert(ocrUpload.includes(trailerPhoto),'已裁剪后的 OCR 重试仍用挂车原图');
   assert.equal(crops,2);assert.equal(ocrs,5);
   // A newly captured image inside the still-open dialog must be used immediately.
   await page.locator('.drv-dialog').evaluate(el=>{const dialog=el.__vueParentComponent.setupState;dialog.pickTarget='main';dialog.onCameraCapture('/fixture/dialog-new.png')});
@@ -187,8 +202,31 @@ useAuthStore().user={username:'license-fixture',realName:'本地测试',role:1};
   assert(cropUpload.includes(Buffer.from('crop_image2')));
   assert(ocrUpload.includes(uploadedPhoto),'补传挂车证后 OCR 仍用主证原图');
   assert.equal(await run(()=>window.aiTest.aiContext.license.ocrSource),sharedPhoto);
+  assert.equal(await run(()=>window.aiTest.aiContext.license.hangOcrSource),'/fixture/new-hang.png');
+  assert(ocrUpload.includes(trailerPhoto),'补传挂车证后 OCR 使用新挂车原图');
+  // 旧版本的草稿可能已有主车范围和双证裁剪结果。恢复后应补做双证 OCR。
+  const croppedTrailer='/fixture/cropped-hang.png';
+  snapshot={sessionId:'legacy-trailer',revision:70,phase:'detecting',booking:{},workflow:{},draft:{
+   form:{weight:'40000'},licensePaths:{license:sharedPhoto,licenseGc:croppedTrailer,licenseStitched:sharedPhoto},
+   aiMarks:{license:sharedPhoto,licenseGc:croppedTrailer,weightRange:'(13000-16800)'},
+   aiContext:{license:{source:sharedPhoto,hangSource:croppedTrailer,inputHangSource:'/fixture/new-hang.png',ocrDone:true}},
+  }};
+  holdOcr=true;releaseOcr=undefined;
+  const cropsBeforeRestore=crops;
+  const ocrsBeforeRestore=ocrs;
+  await page.evaluate(initial=>window.aiTest.sharedSession.receive(initial),snapshot);
+  await page.waitForFunction(()=>window.aiTest.licenseAiStatus==='正在OCR识别…');
+  assert.equal(await page.locator('.weight-hint').count(),0,'恢复旧草稿时隐藏主车区间');
+  const restoreDeadline=Date.now()+5000;
+  while(!releaseOcr && Date.now()<restoreDeadline)await new Promise(r=>setTimeout(r,20));
+  assert(releaseOcr,'旧草稿未发起 OCR');
+  holdOcr=false;releaseOcr();await done();
+  assert.equal(crops,cropsBeforeRestore,'旧草稿只补识别，不重新裁剪');
+  assert.equal(ocrs,ocrsBeforeRestore+1);
+  assert.equal(await run(()=>window.aiTest.weightRangeHint),'(39000.02-46850.05)');
+  assert.equal(await weight.evaluate(el=>getComputedStyle(el).color),'rgb(21, 128, 61)');
   assert.deepEqual(errors,[]);
   assert(!calls.some(p=>/\/booking\/(accept|open|stop|reset)|\/device\/control/.test(p)));
-  console.log(JSON.stringify({result:'PASS',cases:['crop failure keeps originals and OCR result','OCR completes while crop is pending','busy retry disabled','cropped retry runs only OCR using the original','OCR failure retries without recropping','manual plate/phone/weight preserved','dialog photo replacement retries latest image','late OCR discarded after clearing','file selection persists before parallel crop and OCR','crop completes while original-image OCR is pending','adding a trailer keeps original main OCR input'],crops,ocrs,errors,deviceActions:0},null,2));
+  console.log(JSON.stringify({result:'PASS',cases:['crop failure keeps originals and OCR result','OCR completes while crop is pending','busy retry disabled','cropped retry runs OCR on both originals','rounded display and unrounded red/green comparison','trailer OCR failure clears range and retries without recropping','manual plate/phone/weight preserved','dialog photo replacement retries latest image','late OCR discarded after clearing','file selection persists before parallel crop and OCR','crop completes while original-image OCR is pending','adding a trailer keeps original main OCR input','legacy trailer draft recomputes the range'],crops,ocrs,errors,deviceActions:0},null,2));
  }finally{releaseCrop?.();releaseOcr?.();releasePhotoSave?.();if(browser)await browser.close();await server.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

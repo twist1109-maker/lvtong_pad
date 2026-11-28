@@ -51,12 +51,15 @@ useAuthStore().user={username:'ai-isolated',realName:'AI本地验证',role:1};ap
    if(u.pathname.endsWith('/license/ai-crop')){
     if(holdCrop)await new Promise(resolve=>{releaseCrop=resolve});
     if(cropFail)return route.fulfill({status:502,json:{code:502,message:'fixture crop error'}});
-    return route.fulfill({json:{code:0,data:{mainDataUrl:main,hangDataUrl:hang,imageDataUrl:stitched,mode:'stitch'}}});
+    const hasHang=route.request().postDataBuffer().includes(Buffer.from('name="crop_image2"'));
+    return route.fulfill({json:{code:0,data:{mainDataUrl:main,hangDataUrl:hasHang?hang:'',imageDataUrl:hasHang?stitched:main,mode:hasHang?'stitch':'single'}}});
    }
    if(u.pathname.endsWith('/ocr/driving-license')){
     const raw=route.request().postDataBuffer();assert(raw.includes(Buffer.from(png,'base64')),'OCR必须发送主车图片');
     assert(!raw.includes(Buffer.from('#stitched')),'OCR不能发送主挂拼接图');
-    return route.fulfill({json:{code:0,data:ocrPartial?{plate_number:'鄂A12345'}:{plate_number:'鄂A12345',weight_min:13000,weight_max:16800}}});
+    const hasHang=raw.includes(Buffer.from('name="hang_image"'));
+    const range=hasHang?{weight_range_scope:'combination',weight_min:39000,weight_max:46850}:{weight_min:13000,weight_max:16800};
+    return route.fulfill({json:{code:0,data:{plate_number:'鄂A12345',...(ocrPartial?{}:range)}}});
    }
    if(u.pathname==='/api/dict/products'){
     const rec=u.searchParams.getAll('recommend_code'),kw=u.searchParams.get('keyword'),type=u.searchParams.get('product_type');
@@ -142,9 +145,16 @@ useAuthStore().user={username:'ai-isolated',realName:'AI本地验证',role:1};ap
   await run(()=>{const v=window.aiTest;v.form.plate='--';v.licensePaths={license:'/fixture/main.png',licenseGc:'/fixture/hang.png',licenseStitched:''}});
   await page.waitForFunction(()=>window.aiTest.licenseAiStatus==='裁剪、OCR已完成');
   assert.equal(await run(()=>window.aiTest.form.plate),'鄂A12345');assert.equal(await run(()=>window.aiTest.form.weight),'');
-  assert.match(await run(()=>window.aiTest.weightRangeHint),/13000-16800/);cases.push('双证裁剪、仅主车正副页OCR及称重提示');
+  assert.equal(await run(()=>window.aiTest.weightRangeHint),'(39000-46850)');cases.push('双证裁剪、主挂分别OCR及合算称重区间');
   assert.equal(await run(()=>window.aiTest.hasAiMark('plate',window.aiTest.form.plate)),true);
   assert.equal(await page.locator('.weight-hint .ai-mark').innerText(),'AI参考');
+  const exitWeight=page.getByPlaceholder('出口称重（kg）');
+  for(const value of ['39000','46850']){
+   await exitWeight.fill(value);
+   assert.match(await exitWeight.getAttribute('class'),/weight-in-range/);
+  }
+  await exitWeight.fill('');
+  assert.doesNotMatch(await exitWeight.getAttribute('class'),/weight-(in|out-of)-range/);
   await run(()=>{const v=window.aiTest;v.form.plateColor='0';v.form.phone='13800000000';v.form.weight='15000';v.bodyImageUrls={body:'/fixture/body.png',top:'',side:''}});
   await page.waitForFunction(()=>window.aiTest.hasAiMark('truckType',window.aiTest.form.truckType)&&window.aiTest.hasAiMark('containerType',window.aiTest.form.containerType));
   await page.setViewportSize({width:1920,height:1080});
@@ -207,8 +217,8 @@ useAuthStore().user={username:'ai-isolated',realName:'AI本地验证',role:1};ap
   await run(()=>{
     const v=window.aiTest,draft=JSON.parse(JSON.stringify(v.readSharedDraft()));
     draft.licensePaths={license:'/fixture/shared-main.png',licenseGc:'/fixture/shared-hang.png',licenseStitched:'/fixture/shared-stitched.png'};
-    draft.aiMarks={...draft.aiMarks,license:draft.licensePaths.license,licenseGc:draft.licensePaths.licenseGc,weightRange:'(13000-16800)'};
-    draft.aiContext.license={source:draft.licensePaths.license,hangSource:draft.licensePaths.licenseGc,baseRevision:1};
+    draft.aiMarks={...draft.aiMarks,license:draft.licensePaths.license,licenseGc:draft.licensePaths.licenseGc,weightRange:'(39000-46850)'};
+    draft.aiContext.license={source:draft.licensePaths.license,hangSource:draft.licensePaths.licenseGc,hangOcrSource:'/fixture/hang.png',ocrDone:true,baseRevision:1};
     v.sharedSession.receive({sessionId:'ai-mark-session',revision:2,phase:'detecting',booking:{},workflow:{},draft,activeClientId:window.aiClientId});
   });
   await page.waitForTimeout(1000);
