@@ -12,6 +12,8 @@ import { useDeviceSwitchFeedback } from '@/composables/useDeviceSwitchFeedback'
 
 import AppHeader from '@/components/AppHeader.vue'
 import DriverIntakePanel from '@/components/DriverIntakePanel.vue'
+import DriverVoicePrompt from '@/components/DriverVoicePrompt.vue'
+import DriverIntercom from '@/components/DriverIntercom.vue'
 import type { ToolAnchor } from '@/components/AppHeader.vue'
 import BodyPointCloudPanel from '@/components/BodyPointCloudPanel.vue'
 import { cloudVehicleSize, type CloudGeometryPayload } from '@/modules/bodyRadar/cloudGeometry'
@@ -3527,6 +3529,8 @@ const anyDialogOpen = computed(
           <div class="panel-header">
             <img src="/assets/img/image_capture.png" class="panel-icon" alt="" />
             <span class="panel-title">图像采集</span>
+            <DriverVoicePrompt v-if="!appConfig.useMock" />
+            <DriverIntercom v-if="!appConfig.useMock" />
           </div>
           <div class="capture-grid">
             <button

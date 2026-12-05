@@ -14,6 +14,7 @@ const certFile = process.env.HTTPS_CERT_FILE || defaultCertFile
 const keyFile = process.env.HTTPS_KEY_FILE || defaultKeyFile
 
 function loadHttpsConfig() {
+  if (process.env.LOCAL_DEBUG_HTTP === 'true') return undefined
   if (!existsSync(certFile) || !existsSync(keyFile)) {
     console.warn(
       `[Vite HTTPS] 未找到证书，开发服务器将回退为 HTTP。\n` +
