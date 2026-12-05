@@ -4,7 +4,7 @@ export interface RadiationState {
   runId: string
   revision: number
   active: boolean
-  phase: 'idle' | 'measuring' | 'stopping' | 'completed' | 'cancelled' | 'failed'
+  phase: 'idle' | 'starting' | 'measuring' | 'stopping' | 'completed' | 'cancelled' | 'failed'
   startedAt: number | null
   finishedAt: number | null
   samples: { time: number; value: number }[]
