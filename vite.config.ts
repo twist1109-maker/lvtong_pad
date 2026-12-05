@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 
 const defaultCertFile = fileURLToPath(
@@ -30,7 +31,28 @@ function loadHttpsConfig() {
 }
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    {
+      name: 'readable-static-assets',
+      apply: 'build',
+      writeBundle(outputOptions) {
+        if (!outputOptions.dir) return
+
+        // public 中的文件可能带有本机的 0600 权限，发布前保证 Nginx 能读取。
+        function normalizePermissions(directory: string) {
+          chmodSync(directory, 0o755)
+          for (const entry of readdirSync(directory, { withFileTypes: true })) {
+            const path = join(directory, entry.name)
+            if (entry.isDirectory()) normalizePermissions(path)
+            else if (entry.isFile()) chmodSync(path, 0o644)
+          }
+        }
+
+        normalizePermissions(outputOptions.dir)
+      },
+    },
+  ],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
