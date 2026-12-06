@@ -13,6 +13,7 @@ defineProps<{
   gatePending?: boolean
   gateMessage?: string
   xrayPhase?: XrayMachinePhase
+  xrayDisabled?: boolean
   xrayBits?: PlcXrayBits
   signalLights?: PlcSignalLights
   kv200?: string
@@ -41,6 +42,7 @@ const emit = defineEmits<{
       :gate-pending="gatePending"
       :gate-message="gateMessage"
       :xray-phase="xrayPhase"
+      :xray-disabled="xrayDisabled"
       @click="emit('workflowClick', $event)"
     />
 

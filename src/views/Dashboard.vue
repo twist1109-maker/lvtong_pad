@@ -185,6 +185,11 @@ const workflow = ref({
   cdPhotoTime: '',            // 车顶拍照
 })
 
+const vehicleDetectionActive = computed(() =>
+  bookingStore.isDetection || bookingStore.checkStep > 0 || workflow.value.checkStep > 0
+  || intakeSession.value?.phase === 'detecting',
+)
+
 /** 弹窗可见：与 Pinia 同步 — 对齐 m_pOrderDialog->show */
 const showBooking = computed({
   get: () => bookingStore.dialogVisible,
@@ -2035,6 +2040,7 @@ function onWorkflowClick(key: WorkflowStepKey) {
   } else if (key === 'camera') {
     showSafeCameraDialog.value = true
   } else if (key === 'xray') {
+    if (vehicleDetectionActive.value) return
     showRadiationDetection.value = true
   }
 }
@@ -3319,12 +3325,7 @@ const anyDialogOpen = computed(
       :ai-online="aiOnline"
       :devices-online="devicesOnline"
       @tool-click="onHeaderToolClick"
-    >
-      <template #header-center>
-        <DriverIntakePanel v-if="!appConfig.useMock && syncReady" :session="intakeSession"
-          :before-change="() => sharedSession.flushRequired()" @changed="snapshot => sharedSession.receive(snapshot)" />
-      </template>
-    </AppHeader>
+    />
 
     <div class="dashboard-body">
       <!-- 左侧 -->
@@ -3447,6 +3448,7 @@ const anyDialogOpen = computed(
             :gate-pending="gateFeedbackPending || gateBusy"
             :gate-message="gateFeedbackMessage"
             :xray-phase="xrayMachinePhase"
+            :xray-disabled="vehicleDetectionActive"
             :xray-bits="plcXrayBits"
             :signal-lights="plcSignalLights"
             :kv200="xrayTelemetry.kv200"
@@ -3526,11 +3528,19 @@ const anyDialogOpen = computed(
 
         <!-- 图像采集 -->
         <div class="panel-card panel-capture">
-          <div class="panel-header">
-            <img src="/assets/img/image_capture.png" class="panel-icon" alt="" />
-            <span class="panel-title">图像采集</span>
-            <DriverVoicePrompt v-if="!appConfig.useMock" />
-            <DriverIntercom v-if="!appConfig.useMock" />
+          <div class="panel-header panel-header-capture">
+            <div class="capture-heading">
+              <img src="/assets/img/image_capture.png" class="panel-icon" alt="" />
+              <span class="panel-title">图像采集</span>
+            </div>
+            <div class="capture-intake">
+              <DriverIntakePanel v-if="!appConfig.useMock && syncReady" :session="intakeSession"
+                :before-change="() => sharedSession.flushRequired()" @changed="snapshot => sharedSession.receive(snapshot)" />
+            </div>
+            <div class="capture-actions">
+              <DriverVoicePrompt v-if="!appConfig.useMock" />
+              <DriverIntercom v-if="!appConfig.useMock" />
+            </div>
           </div>
           <div class="capture-grid">
             <button
@@ -3801,7 +3811,7 @@ const anyDialogOpen = computed(
       @status-change="onDevicesStatusChange"
     />
 
-    <RadiationDetectionDialog v-if="showRadiationDetection" @close="showRadiationDetection = false" />
+    <RadiationDetectionDialog v-if="showRadiationDetection" :start-disabled="vehicleDetectionActive" @close="showRadiationDetection = false" />
 
     <!-- 开关控制 / PLC设备状态控制 — 对齐 PLCControlDialog -->
     <PlcControlDialog
@@ -4014,6 +4024,23 @@ const anyDialogOpen = computed(
   flex-wrap: nowrap;
   gap: 6px;
   .panel-title { margin-right: 0; }
+}
+
+.panel-header-capture {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
+.capture-heading,
+.capture-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.capture-actions {
+  justify-self: end;
 }
 
 .panel-icon {

@@ -4,6 +4,7 @@ import { ApiError } from '@/api/request'
 import { getRadiationApi, startRadiationApi, stopRadiationApi, type RadiationState } from '@/api/radiation'
 import { appConfig } from '@/config/env'
 
+const props = defineProps<{ startDisabled?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const state = ref<RadiationState | null>(null)
 const busy = ref(false)
@@ -87,7 +88,7 @@ async function refresh() {
 }
 
 async function control(action: 'start' | 'stop') {
-  if (busy.value || (action === 'start' && (!gateLowered.value || active.value))) return
+  if (busy.value || (action === 'start' && (props.startDisabled || !gateLowered.value || active.value))) return
   if (action === 'stop' && !state.value?.runId) return
   busy.value = true
   if (action === 'start') mayHaveStarted = true
@@ -195,7 +196,7 @@ onUnmounted(() => {
           <footer>
             <span class="gate-feedback" :class="{ ready: gateLowered }" role="status"><i aria-hidden="true" />{{ gateText }}</span>
             <button v-if="active" type="button" class="detect stop" :disabled="busy" @click="control('stop')">{{ busy ? '正在停止…' : '停止检测' }}</button>
-            <button v-else type="button" class="detect" :disabled="busy || !gateLowered" @click="control('start')">{{ busy ? '正在启动…' : '检 测' }}</button>
+            <button v-else type="button" class="detect" :disabled="busy || startDisabled || !gateLowered" :title="startDisabled ? '车辆检测流程中，提交或重置后可检测辐射值' : undefined" @click="control('start')">{{ busy ? '正在启动…' : '检 测' }}</button>
           </footer>
           <p class="footnote">开光后采集 6 秒峰值，≤15 μSv/h 正常，>15 μSv/h 较高。到时停机，双光源关闭确认后结束。</p>
         </div>

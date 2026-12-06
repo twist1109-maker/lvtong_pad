@@ -28,6 +28,7 @@ const props = withDefaults(
     gateMessage?: string
     /** 光机三态：空闲 / 预热 / 工作 */
     xrayPhase?: XrayMachinePhase
+    xrayDisabled?: boolean
   }>(),
   {
     bookingActive: false,
@@ -35,6 +36,7 @@ const props = withDefaults(
     gateOnline: false,
     gateOpen: false,
     xrayPhase: 'idle',
+    xrayDisabled: false,
   },
 )
 
@@ -70,7 +72,7 @@ const items = computed<WorkflowItem[]>(() => [
     wide: true,
     title: gateTitle.value,
   },
-  { key: 'xray', label: '光机', icon: xrayIcon.value, title: '辐射值检测' },
+  { key: 'xray', label: '光机', icon: xrayIcon.value, title: props.xrayDisabled ? '车辆检测流程中，提交或重置后可检测辐射值' : '辐射值检测' },
   { key: 'camera', label: '周界', icon: '/assets/img/a_xj_offline.png', title: '查看周界左、周界右摄像头' },
   { key: 'audit', label: '广播', icon: '/assets/img/a_sh.png' },
 ])
@@ -87,7 +89,7 @@ const cellWidthPct = `${(SEGMENT_PIX / SCENE_WIDTH) * 100}%`
       <PromptVoiceButton v-if="item.key === 'audit'" :style="{ width: cellWidthPct }" />
       <button
         v-else
-        :disabled="item.key === 'gate' && gatePending"
+        :disabled="(item.key === 'gate' && gatePending) || (item.key === 'xray' && xrayDisabled)"
         :aria-busy="item.key === 'gate' && gatePending"
         type="button"
         class="wf-btn"
@@ -159,6 +161,11 @@ const cellWidthPct = `${(SEGMENT_PIX / SCENE_WIDTH) * 100}%`
 
   &:hover {
     opacity: 0.9;
+  }
+
+  &:disabled {
+    opacity: 1;
+    cursor: not-allowed;
   }
 }
 
