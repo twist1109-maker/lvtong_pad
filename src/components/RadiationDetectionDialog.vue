@@ -48,7 +48,7 @@ const elapsed = computed(() => {
 })
 const liveValue = computed(() => {
   const last = state.value?.latest
-  return known.value && last && now.value - last.receivedAt <= 2000 ? last.value : null
+  return known.value && last?.fresh === true && Number.isFinite(last.value) ? last.value : null
 })
 const yMax = computed(() => Math.max(35, Math.ceil((maximum.value || 0) / 10) * 10))
 const y = (value: number) => 140 - value / yMax.value * 114

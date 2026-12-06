@@ -17,7 +17,7 @@ export interface RadiationState {
   durationSeconds: number
   threshold: number
   unit: string
-  latest: { value: number; receivedAt: number } | null
+  latest: { value: number; receivedAt: number; ageSeconds: number; fresh: boolean } | null
   sources: boolean[] | null
   gateLowered: boolean | null
 }
