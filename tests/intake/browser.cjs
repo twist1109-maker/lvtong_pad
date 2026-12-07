@@ -93,6 +93,23 @@ createApp({setup(){
   await action({kind:'scan',plate:'鄂A12345'});
   await page.waitForFunction(()=>document.querySelector('.intake-row')?.textContent.includes('车牌一致'));
   await inspect(page,'鄂A12345');
+  const beforeRetake=await session();
+  const retakeMessages=['行驶证不清晰，请重新拍照','挂车证不清晰，请重新拍照','货物照不清晰，请重新拍照'];
+  for(const [index,message] of retakeMessages.entries()){
+   await page.locator('.intake-thumbnails button').nth(index).click();
+   await page.getByRole('button',{name:'重拍',exact:true}).click();
+   await page.waitForFunction(text=>document.querySelector('.intake-retake-notice')?.textContent.includes(text),message);
+  }
+  const commands=await (await fetch(target+'/__test__/display')).json();
+  assert.equal(commands.length,6);
+  for(const [index,message] of retakeMessages.entries()){
+   assert.equal(commands[index*2].body.info.line1,message);
+   assert.equal(commands[index*2].body.info.qrcode,'test-qr');
+   assert.ok(commands[index*2+1].url.endsWith('/playText'));
+   assert.deepEqual(commands[index*2+1].body,{soundText:message});
+  }
+  assert.deepEqual(await session(),beforeRetake,'重拍提示不能改变已采用照片或检测数据');
+  await page.locator('.intake-thumbnails button').nth(0).click();
   assert.equal(await selectedIndex(page),0);
   await page.getByRole('button',{name:'行驶证',exact:true}).click();assert.equal(await selectedIndex(page),1);
   await page.getByRole('button',{name:'行驶证',exact:true}).click();assert.equal(await selectedIndex(page),0);
@@ -184,6 +201,11 @@ createApp({setup(){
    const image=await page.locator('.intake-current-image img').boundingBox();
    assert.ok(image.width>80&&image.height>60,'当前图片应有可用的预览尺寸 '+JSON.stringify({viewport,image}));
    const button=await page.locator('.intake-adopt').boundingBox();
+   const retake=await page.locator('.intake-retake').boundingBox();
+   assert.equal(retake.x,button.x,'重拍和采用应上下对齐');
+   assert.equal(retake.width,button.width,'重拍和采用应等宽');
+   assert.equal(retake.height,button.height,'重拍和采用应等高');
+   assert.ok(retake.y+retake.height<button.y,'重拍应在采用上方');
    assert.ok(button.x>=image.x+image.width,'采用按钮应在当前图片右侧');
   }
   await page.setViewportSize({width:1440,height:1000});
@@ -196,6 +218,6 @@ createApp({setup(){
   await intakeStatus(page,'尚未采用照片');
   assert.equal(await page.locator('.intake-preview').count(),0);
   assert.deepEqual(errors,[]);
-  console.log('PASS: category cycling and thumbnails; single adopt/cancel; last adopted phone; independent license slots and goods; PC/Pad synchronization; mismatch confirmation; one-click adoption; phone deduplication; immutable adopted files; partial photo failure; six responsive viewports; focus trap; search; OCR; reset isolation.');
+  console.log('PASS: photo-type retake display and voice; vertically stacked equal-sized buttons; category cycling and thumbnails; single adopt/cancel; last adopted phone; independent license slots and goods; PC/Pad synchronization; mismatch confirmation; one-click adoption; phone deduplication; immutable adopted files; partial photo failure; six responsive viewports; focus trap; search; OCR; reset isolation.');
  }finally{if(browser)await browser.close();if(server)await server.close();child.kill('SIGTERM')}
 })().catch(e=>{console.error(e.stack);process.exitCode=1});

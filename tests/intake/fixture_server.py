@@ -21,6 +21,7 @@ sys.path.insert(0,str(ROOT/'flask_backend'))
 sys.path.insert(0,str(ROOT/'station-intake-service'))
 from receiver.app import create_app as receiver_app
 from app.api.driver_intake import intake_api
+from app.devices.driver_intake_display import DriverIntakeDisplay
 from app.services.driver_intake import DriverIntake
 from app.services.inspection_session import InspectionSessionStore
 from app.extensions.auth import create_token, login_required
@@ -87,6 +88,10 @@ service.client=IntakeClient(service.cfg['base_url'],read_key)
 while service.tick(): pass
 service.start()
 app=Flask(__name__); app.extensions['driver_intake']=service; app.register_blueprint(intake_api)
+display = DriverIntakeDisplay(sessions, {'ip_address': '192.0.2.131', 'config': {'qrContent': 'test-qr'}})
+display_requests = []
+display._post = lambda url, body: display_requests.append({'url': url, 'body': body})
+app.extensions['driver_intake_display'] = display
 token=create_token({'username':'local-fixture','role':1})
 
 @app.get('/api/inspection-session/current')
@@ -99,6 +104,9 @@ def image(filename): return send_from_directory(sessions.image_root, filename)
 
 @app.get('/__test__/bootstrap')
 def bootstrap(): return jsonify(token=token,session=sessions.snapshot())
+
+@app.get('/__test__/display')
+def display_commands(): return jsonify(display_requests)
 
 @app.post('/__test__/action')
 def action():

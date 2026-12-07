@@ -41,6 +41,8 @@ import {
   splitImagePaths,
 } from './utils/passCodeDisplay'
 import { toApiUrl } from '@/utils/imagePath'
+import { getInspectionSessionId } from '@/services/inspectionSessionContext'
+import { captureResultScreenshot } from './utils/resultScreenshot'
 
 const props = withDefaults(
   defineProps<{
@@ -50,6 +52,7 @@ const props = withDefaults(
     /** submit 模式：当前录入快照，不请求详情 API */
     preview?: InspectionDetail | null
     decisionDraft?: Record<string, unknown>
+    submitting?: boolean
   }>(),
   {
     mode: 'history',
@@ -71,6 +74,8 @@ const emit = defineEmits<{
       no_pass_type: number
       group_id: number
       history_record: string
+      display_result_image: string
+      inspection_session_id?: string
     },
   ]
 }>()
@@ -78,10 +83,12 @@ const emit = defineEmits<{
 const isSubmitMode = computed(() => props.mode === 'submit')
 /** 提交预览：业务字段只读；查验结果/不合格类型单独放开 */
 const readOnly = computed(() => isSubmitMode.value)
-const resultReadOnly = computed(() => false)
+const resultReadOnly = computed(() => saving.value || props.submitting)
 
 const loading = ref(true)
 const saving = ref(false)
+const dialogElement = ref<HTMLElement | null>(null)
+const busy = computed(() => saving.value || props.submitting)
 const tipVisible = ref(false)
 const tipMessage = ref('')
 const tipOk = ref(true)
@@ -582,8 +589,8 @@ function validateSubmitConfirm(): string | null {
   return `请完善后再提交：${missing.join('、')}`
 }
 
-function onConfirmSubmit() {
-  if (!isSubmitMode.value) return
+async function onConfirmSubmit() {
+  if (!isSubmitMode.value || busy.value) return
   const err = validateSubmitConfirm()
   if (err) {
     tipOk.value = false
@@ -591,14 +598,27 @@ function onConfirmSubmit() {
     tipVisible.value = true
     return
   }
-  emit('confirm', {
+  const payload = {
     result_status: resultStatus.value,
     reviewer_phone: reviewerPhone.value,
     inspector_phone: inspectorPhone.value,
     no_pass_type: resultStatus.value === 1 ? noPassType.value : 0,
     group_id: Number(groupId.value) || 0,
     history_record: remark.value,
-  })
+    inspection_session_id: getInspectionSessionId() || undefined,
+  }
+  saving.value = true
+  try {
+    if (!dialogElement.value) throw new Error('提交详情尚未就绪，请重试')
+    const image = await captureResultScreenshot(dialogElement.value, payload.result_status)
+    emit('confirm', { ...payload, display_result_image: image })
+  } catch (error) {
+    tipOk.value = false
+    tipMessage.value = error instanceof Error ? error.message : '结果截图生成失败，请重试'
+    tipVisible.value = true
+  } finally {
+    saving.value = false
+  }
 }
 
 async function onModify() {
@@ -659,12 +679,12 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="detail-overlay" @click.self="emit('close')">
-    <div class="detail-dialog" role="dialog" aria-modal="true" @click.stop>
+  <div class="detail-overlay" @click.self="!busy && emit('close')">
+    <div ref="dialogElement" class="detail-dialog" role="dialog" aria-modal="true" @click.stop>
       <div class="dialog-titlebar">
         <img class="title-logo" src="/assets/img/logo.png" alt="" />
         <span class="dialog-title">{{ isSubmitMode ? '提交确认' : '查验记录' }}</span>
-        <button type="button" class="dialog-close" title="关闭" @click="emit('close')">×</button>
+        <button type="button" class="dialog-close" title="关闭" :disabled="busy" @click="emit('close')">×</button>
       </div>
 
       <div v-if="loading" class="loading-box">加载中...</div>
@@ -805,7 +825,7 @@ onMounted(async () => {
               <div class="field-row"><label>车辆状态标识</label><input readonly :value="getVehicleSignStr(record.pass_code_vehicle_sign)" /></div>
               <div class="field-row">
                 <label class="label-required"><span class="req-star">*</span>备注内容</label>
-                <input v-model="remark" aria-label="备注内容" />
+                <input v-model="remark" aria-label="备注内容" :disabled="busy" />
               </div>
             </div>
 
@@ -923,9 +943,10 @@ onMounted(async () => {
             v-if="isSubmitMode"
             type="button"
             class="btn-modify"
+            :disabled="busy"
             @click="onConfirmSubmit"
           >
-            确认
+            {{ saving ? '生成结果图…' : submitting ? '提交中…' : '确认' }}
           </button>
           <button
             v-else

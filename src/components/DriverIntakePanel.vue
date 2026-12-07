@@ -17,6 +17,7 @@ const emit = defineEmits<{ changed: [snapshot: SessionSnapshot] }>()
 const state = ref<State | null>(null)
 const open = ref(false), earlier = ref(false), query = ref(''), offset = ref(0)
 const preview = ref<Item | null>(null), error = ref(''), busy = ref(false)
+const retaking = ref(false), retakeNotice = ref('')
 const allowMismatch = ref(false), selectedPhotoId = ref('')
 const trigger = ref<HTMLButtonElement | null>(null), dialog = ref<HTMLElement | null>(null)
 const queryInput = ref<HTMLInputElement | null>(null), loadingPhotos = ref(false), fetchError = ref('')
@@ -97,6 +98,7 @@ async function inspect(item: Item) {
   clearPhotos()
   preview.value = item
   selectedPhotoId.value = item.photos[0]?.id || ''
+  retakeNotice.value = ''
   error.value = ''
   loadingPhotos.value = true
   const controller = photoController = new AbortController()
@@ -118,6 +120,26 @@ async function inspect(item: Item) {
     }))
   } catch (e) { if (epoch === photoGeneration) error.value = String(e instanceof Error ? e.message : e) }
   finally { if (epoch === photoGeneration) loadingPhotos.value = false }
+}
+async function requestRetake() {
+  const photo = currentPhoto.value
+  if (!photo || busy.value) return
+  busy.value = true
+  retaking.value = true
+  error.value = ''
+  retakeNotice.value = ''
+  const sid = props.session?.sessionId
+  try {
+    const result = await request<{ text: string }>('/driver-intake/retake', {
+      method: 'POST', body: JSON.stringify({ kind: photo.kind }),
+    })
+    if (!disposed && sid === props.session?.sessionId) retakeNotice.value = `已发送：${result.data.text}`
+  } catch (e) {
+    if (!disposed && sid === props.session?.sessionId) error.value = e instanceof Error ? e.message : '重拍提示发送失败'
+  } finally {
+    retaking.value = false
+    busy.value = false
+  }
 }
 async function choose(all = false) {
   if (!state.value || !preview.value || !active.value || busy.value) return
@@ -185,7 +207,7 @@ watch(open, async visible => {
     await nextTick()
     if (open.value) queryInput.value?.focus()
   } else {
-    preview.value = null; clearPhotos(); error.value = ''
+    preview.value = null; clearPhotos(); error.value = ''; retakeNotice.value = ''
     await nextTick()
     if (!disposed) trigger.value?.focus()
   }
@@ -193,8 +215,9 @@ watch(open, async visible => {
 watch(() => props.session?.sessionId, () => {
   open.value = false
   generation++; preview.value = null; clearPhotos(); state.value = null; offset.value = 0
-  query.value = ''; earlier.value = false; error.value = ''; fetchError.value = ''
+  query.value = ''; earlier.value = false; error.value = ''; fetchError.value = ''; retakeNotice.value = ''
 })
+watch(selectedPhotoId, () => { retakeNotice.value = '' })
 onMounted(() => { void poll() })
 onUnmounted(() => { disposed = true; clearTimeout(timer); clearPhotos() })
 </script>
@@ -229,6 +252,7 @@ onUnmounted(() => { disposed = true; clearTimeout(timer); clearPhotos() })
             <span v-else>开始检测后同步</span>
           </div>
           <p v-if="error || fetchError" class="intake-error warn" role="alert">{{ error || fetchError }}</p>
+          <p v-if="retakeNotice" class="intake-retake-notice" role="status">{{ retakeNotice }}</p>
           <p v-if="!active" class="intake-notice">当前未在检测中，可查看资料；开始检测后才能采用。</p>
           <div class="intake-workspace">
             <div class="intake-list" aria-label="司机资料列表">
@@ -262,10 +286,14 @@ onUnmounted(() => { disposed = true; clearTimeout(timer); clearPhotos() })
                   </div>
                   <figcaption v-if="currentPhoto">{{ photoLabel(currentPhoto.kind) }} <span>{{ preview.photos.findIndex(p => p.id === selectedPhotoId) + 1 }} / {{ preview.photos.length }}</span></figcaption>
                 </figure>
-                <button type="button" class="intake-adopt" :class="{ adopted: currentPhoto?.adopted }" :aria-pressed="!!currentPhoto?.adopted"
-                  :title="currentPhoto?.adopted ? '点击取消采用当前照片' : '采用当前照片'"
-                  :disabled="busy || !active || !currentPhoto || (!currentPhoto.adopted && (!currentBlob || preview.usage === 'used'))"
-                  @click="choose()">{{ currentPhoto?.adopted ? '已采用' : '采用' }}</button>
+                <div class="intake-photo-actions">
+                  <button type="button" class="intake-retake" :disabled="busy || !currentPhoto"
+                    title="提示司机重新拍摄当前类型的照片" @click="requestRetake">{{ retaking ? '发送中' : '重拍' }}</button>
+                  <button type="button" class="intake-adopt" :class="{ adopted: currentPhoto?.adopted }" :aria-pressed="!!currentPhoto?.adopted"
+                    :title="currentPhoto?.adopted ? '点击取消采用当前照片' : '采用当前照片'"
+                    :disabled="busy || !active || !currentPhoto || (!currentPhoto.adopted && (!currentBlob || preview.usage === 'used'))"
+                    @click="choose()">{{ currentPhoto?.adopted ? '已采用' : '采用' }}</button>
+                </div>
               </div>
               <div class="intake-preview-actions">
                 <div class="intake-thumbnails" aria-label="上传照片列表">
@@ -320,11 +348,12 @@ button:disabled{opacity:.5;cursor:default}
 .intake-categories{display:flex;gap:8px}.intake-content .intake-categories button{min-height:36px;padding:6px 14px;background:#fff;border-color:#c4d7d2;color:#3f6560}.intake-content .intake-categories button[aria-pressed=true]{background:#e3f2eb;border-color:#258b72;color:#176d59}
 .intake-preview-notices{flex-shrink:0;padding:0 14px}.intake-preview-notices:has(>* ){padding-top:10px}.intake-preview-notices label{font-size:12px;margin-bottom:8px}.intake-photo-notice{margin:0 0 8px;padding:6px 10px;background:#fff5e9;color:#95632d;border-radius:4px;font-size:12px}
 .intake-image-stage{display:flex;align-items:center;gap:14px;flex:1;min-height:0;padding:12px 16px}.intake-current-image{display:flex;flex-direction:column;flex:1;align-self:stretch;min-width:0;min-height:0;margin:0}.intake-current-image a{display:flex;flex:1;min-height:0;overflow:hidden;align-items:center;justify-content:center;background:#edf2ef;border:1px solid #e0e8e2;border-radius:4px}.intake-current-image img{display:block;width:100%;height:100%;object-fit:contain}.intake-current-image figcaption{display:flex;justify-content:space-between;gap:8px;padding-top:6px;font-size:12px;color:#526e5e}.intake-current-image figcaption span{color:#89988e}.intake-loading{display:flex;flex:1;align-items:center;justify-content:center;flex-direction:column;gap:12px;color:#60816f}
-.intake-content .intake-adopt{flex-shrink:0;min-width:76px}.intake-content .intake-adopt.adopted{background:#e3f2eb;color:#176d59}
+.intake-photo-actions{display:flex;flex-direction:column;flex-shrink:0;gap:10px;width:76px}.intake-content .intake-photo-actions button{width:100%;height:42px;padding:8px 10px}.intake-content .intake-retake{background:#fff;border-color:#86c7bb;color:#176f67}.intake-content .intake-adopt.adopted{background:#e3f2eb;color:#176d59}
+.intake-retake-notice{flex-shrink:0;margin:0 24px 10px;color:#176f67;font-size:13px}
 .intake-preview-actions{display:flex;align-items:flex-end;gap:14px;flex-shrink:0;padding:12px 16px;background:#fff;border-top:1px solid #e0e9e2}.intake-thumbnails{display:flex;gap:8px;flex:1;min-width:0;overflow-x:auto;padding:2px 2px 5px}.intake-content .intake-thumbnails button{position:relative;flex:0 0 90px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:84px;padding:4px;background:#f4f7f5;border-color:#d2e0db;color:#526e5e;font-size:11px;font-weight:400}.intake-content .intake-thumbnails button[aria-pressed=true]{border:2px solid #258b72;padding:3px;background:#edf7f2}.intake-thumbnails img{display:block;width:76px;height:52px;object-fit:contain}.intake-adopted-badge{position:absolute;top:2px;right:2px;padding:0 3px;border-radius:2px;background:#168270;color:#fff;font-size:10px}.intake-adopt-all{flex-shrink:0}
 .intake-preview-placeholder,.intake-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;color:#8a9990}.intake-preview-placeholder{min-width:0;border:1px dashed #cddcd3;border-radius:5px;background:#f9fcfa}.intake-preview-placeholder strong{color:#567060;font-size:17px}.intake-preview-placeholder p{margin:8px 0}.intake-preview-placeholder span,.intake-empty p{font-size:12px}.intake-empty strong{font-size:14px;font-weight:500}
 .intake-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0;padding:12px 24px;border-top:1px solid #e1eae5;background:#fff}.intake-pagination,.intake-footer-actions{display:flex;align-items:center;gap:10px}.intake-pagination span{font-size:12px;color:#75877b}.intake-content .intake-pagination button{min-height:36px;padding:5px 12px;font-size:13px}
-@media(max-width:900px){.intake-workspace{grid-template-columns:minmax(210px,30%) minmax(0,1fr);gap:10px}.intake-preview-heading{padding:10px;gap:8px;flex-wrap:wrap}.intake-image-stage,.intake-preview-actions{padding:10px;gap:10px}.intake-content .intake-categories button{padding:5px 12px}.intake-content .intake-adopt{min-width:64px;padding:8px 10px}}
+@media(max-width:900px){.intake-workspace{grid-template-columns:minmax(210px,30%) minmax(0,1fr);gap:10px}.intake-preview-heading{padding:10px;gap:8px;flex-wrap:wrap}.intake-image-stage,.intake-preview-actions{padding:10px;gap:10px}.intake-content .intake-categories button{padding:5px 12px}.intake-photo-actions{width:64px}}
 @media(max-height:800px) and (min-width:541px){
   .intake-overlay{padding:16px}
   .intake-content{height:calc(100dvh - 32px)}

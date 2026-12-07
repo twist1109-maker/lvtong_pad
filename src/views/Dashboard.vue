@@ -2436,17 +2436,17 @@ async function onConfirm() {
   showSubmitPreview.value = true
 }
 
-let submitting = false
+const submitting = ref(false)
 async function onSubmitConfirmYes(payload?: Parameters<typeof submitInspection>[0]) {
-  if (submitting) return
-  submitting = true
+  if (submitting.value) return
+  submitting.value = true
   aiResultsPaused = true
   stopAiLoadRate()
   aiLicenseCropSeq++; aiTruckRealSeq++; aiGoodsRealSeq++
   for (const timer of [aiLicenseCropTimer, aiTruckRealTimer, aiLoadRateTimer, aiGoodsRealTimer]) if (timer) clearTimeout(timer)
   aiLicenseCropBusy.value = false; aiTruckRealBusy.value = false; aiLoadRateBusy.value = false; aiGoodsRealBusy.value = false
   try { await submitInspection(payload) }
-  finally { submitting = false; aiResultsPaused = false }
+  finally { submitting.value = false; aiResultsPaused = false }
 }
 
 async function submitInspection(payload?: {
@@ -2456,7 +2456,11 @@ async function submitInspection(payload?: {
   no_pass_type?: number
   group_id?: number
   history_record?: string
+  display_result_image?: string
+  inspection_session_id?: string
 }) {
+  const sessionId = payload?.inspection_session_id || getInspectionSessionId()
+  if (sessionId !== getInspectionSessionId()) { alert('检测已切换，请重新打开提交确认'); return }
   submitRemark.value = payload?.history_record ?? submitRemark.value
   if (weightInputError.value) {
     alert(weightInputError.value)
@@ -2464,6 +2468,7 @@ async function submitInspection(payload?: {
   }
   updateRadarCloudScreenshot()
   try { await sharedSession.flushRequired() } catch { alert('内容尚未同步成功，请重试后再提交'); return }
+  if (sessionId !== getInspectionSessionId()) { alert('检测已切换，请重新打开提交确认'); return }
   showSubmitPreview.value = false
   submitPreview.value = null
 
@@ -2519,7 +2524,8 @@ async function submitInspection(payload?: {
     radar_3d_image_path: toStoragePath(radarCloudImageUrl.value),
     radar_3d_top_image_path: toStoragePath(radarCloudTopImageUrl.value),
     radar_3d_side_image_path: toStoragePath(radarCloudSideImageUrl.value),
-    inspection_session_id: getInspectionSessionId() || undefined,
+    inspection_session_id: sessionId || undefined,
+    display_result_image: payload?.display_result_image,
     transparent_image_path: toStoragePath(xrayImageUrls.value['200'] || ''),
     // 通行码 QR 图（对齐 Qt m_codeImagePath，flask 后端生成）
     passcode_image_path: toStoragePath(captureThumbs.value.passcode || ''),
@@ -3894,6 +3900,7 @@ const anyDialogOpen = computed(
     <DetailDialog
       v-if="showSubmitPreview && submitPreview"
       mode="submit"
+      :submitting="submitting"
       :preview="submitPreview"
       @remark-change="submitRemark = $event"
       :decision-draft="submissionDraft"
