@@ -13,7 +13,6 @@ import { useDeviceSwitchFeedback } from '@/composables/useDeviceSwitchFeedback'
 import AppHeader from '@/components/AppHeader.vue'
 import DriverIntakePanel from '@/components/DriverIntakePanel.vue'
 import DriverVoicePrompt from '@/components/DriverVoicePrompt.vue'
-import DriverIntercom from '@/components/DriverIntercom.vue'
 import type { ToolAnchor } from '@/components/AppHeader.vue'
 import BodyPointCloudPanel from '@/components/BodyPointCloudPanel.vue'
 import { cloudVehicleSize, type CloudGeometryPayload } from '@/modules/bodyRadar/cloudGeometry'
@@ -3545,7 +3544,6 @@ const anyDialogOpen = computed(
             </div>
             <div class="capture-actions">
               <DriverVoicePrompt v-if="!appConfig.useMock" />
-              <DriverIntercom v-if="!appConfig.useMock" />
             </div>
           </div>
           <div class="capture-grid">
