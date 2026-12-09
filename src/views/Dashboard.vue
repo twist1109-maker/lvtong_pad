@@ -78,6 +78,8 @@ const intakeSession = shallowRef<SessionSnapshot | null>(null)
 const syncReady = ref(appConfig.useMock)
 const syncMessage = ref('正在恢复当前检测…')
 const syncError = ref(false)
+const submitNotice = ref('')
+let submitNoticeTimer: ReturnType<typeof setTimeout> | undefined
 let applyingSharedDraft = false
 const radarCloudImageUrl = ref('')
 const radarCloudTopImageUrl = ref('')
@@ -2586,7 +2588,9 @@ async function submitInspection(payload?: {
       body: JSON.stringify(body),
     })
     if (res.code === 0) {
-      alert('提交成功')
+      submitNotice.value = '提交成功'
+      clearTimeout(submitNoticeTimer)
+      submitNoticeTimer = setTimeout(() => { submitNotice.value = '' }, 3000)
       try {
         await request('/booking/reset', { method: 'POST' })
       } catch (e) {
@@ -3278,6 +3282,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   document.removeEventListener('click', onXrayDocClick)
+  clearTimeout(submitNoticeTimer)
   stopAiLoadRate()
   aiLicenseCropSeq++; aiTruckRealSeq++; aiGoodsRealSeq++
   for (const timer of [aiLicenseCropTimer, aiTruckRealTimer, aiLoadRateTimer, aiGoodsRealTimer]) {
@@ -3321,6 +3326,9 @@ const anyDialogOpen = computed(
 
 <template>
   <div class="dashboard">
+    <Teleport to="body">
+      <div v-if="submitNotice" class="submit-success-notice" role="status" aria-live="polite">{{ submitNotice }}</div>
+    </Teleport>
     <div v-if="!appConfig.useMock" class="session-sync-status" :class="{ 'sync-error': syncError }" role="status">
       {{ syncMessage }}<button v-if="syncError" type="button" @click="retrySessionSync">重试同步</button>
     </div>
@@ -3937,6 +3945,7 @@ const anyDialogOpen = computed(
 <style scoped lang="scss">
 
 @use '@/styles/variables.scss' as *;
+.submit-success-notice { position: fixed; top: 24px; left: 50%; transform: translateX(-50%); z-index: 30000; padding: 12px 24px; border: 1px solid #90b5a7; border-radius: 6px; background: #edf8f1; color: #176f47; box-shadow: 0 4px 16px #102a4322; pointer-events: none; }
 .projection-source { color: #9a650c; font-size: 13px; white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .projection-error { color: #b83f32; font-size: 13px; white-space: nowrap; }
 
