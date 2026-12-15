@@ -63,9 +63,9 @@ import type {
 } from '@/modules/booking'
 import { useRouter } from 'vue-router'
 import { toApiUrl, toStoragePath, joinImagePaths } from '@/utils/imagePath'
-import { processImage } from '@/utils/imageProcess'
+import { processImage, type ProcessOptions } from '@/utils/imageProcess'
 import { panelPreviewUrl } from '@/utils/panelPreview'
-import { resolveCropPreview, type CropBoxPayload } from '@/utils/cropPreview'
+import { resolveCropPreview, resolveImagePreview, type CropBoxPayload } from '@/utils/cropPreview'
 import { plateColorStyle } from '@/utils/licensePlate'
 import { useWhepPlayer } from '@/composables/useWhepPlayer'
 import { PTZ_WHEP_URL } from '@/config/liveVideo'
@@ -246,6 +246,7 @@ const xrayRenderOn = ref(false)
 /** 色阶/伪彩处理后的显示 URL */
 const xrayDisplayUrl = ref('')
 const xrayDisplaySource = ref('')
+const xrayDisplayOptions = shallowRef<ProcessOptions>()
 let xrayApplyTimer: number | undefined
 let xrayApplySeq = 0
 
@@ -304,10 +305,12 @@ async function applyXrayProcess() {
 async function processNextXrayFrame() {
   const original = transparentImageUrl.value
   const src = panelPreviewUrl(original)
+  const options: ProcessOptions = { gamma: gammaValue.value, white: whiteValue.value, black: 0, pseudoColor: xrayRenderOn.value }
   const seq = xrayApplySeq
   if (!src) {
     xrayDisplayUrl.value = ''
     xrayDisplaySource.value = ''
+    xrayDisplayOptions.value = undefined
     return
   }
   // 保留上一帧，只有色阶计算完成才一次性交付新帧和原图引用。
@@ -323,15 +326,11 @@ async function processNextXrayFrame() {
   })
   if (seq !== xrayApplySeq) return
   try {
-    const url = await processImage(src, {
-      gamma: gammaValue.value,
-      white: whiteValue.value,
-      black: 0,
-      pseudoColor: xrayRenderOn.value,
-    })
+    const url = await processImage(src, options)
     if (seq !== xrayApplySeq) return
     xrayDisplayUrl.value = url
     xrayDisplaySource.value = original
+    xrayDisplayOptions.value = options
   } catch (e) {
     if (seq !== xrayApplySeq) return
     console.error('[透视影像] 处理失败', e)
@@ -339,6 +338,7 @@ async function processNextXrayFrame() {
     if (!xrayDisplayUrl.value) {
       xrayDisplayUrl.value = src
       xrayDisplaySource.value = original
+      xrayDisplayOptions.value = undefined
     }
   }
 }
@@ -358,6 +358,7 @@ function resetXrayProcessState() {
   xrayApplySeq++
   xrayDisplayUrl.value = ''
   xrayDisplaySource.value = ''
+  xrayDisplayOptions.value = undefined
   gammaKey.value = 'mid'
   whiteKey.value = 'mid'
   xrayRenderOn.value = false
@@ -1228,18 +1229,39 @@ function reconnectLiveVideo() {
 
 /** 框图裁切预览（叠在 WebRTC 视频之上；来自车身/透视框图 → 后端原图裁切） */
 const liveCropPreviewUrl = ref('')
-const bodyPcPanelRef = ref<{ clearBoxes: () => void; ready: boolean; getPreviewImage: () => string } | null>(null)
-const xrayBoxPanelRef = ref<{ clearBoxes: () => void; ready: boolean; getPreviewImage: () => string } | null>(null)
+type ImagePanel = { clearBoxes: () => void; ready: boolean; getPreviewImage: () => string; getImageSnapshot: () => CropBoxPayload }
+const bodyPcPanelRef = ref<ImagePanel | null>(null)
+const xrayBoxPanelRef = ref<ImagePanel | null>(null)
 const imagePreview = shallowRef<GalleryItem[] | null>(null)
 const imagePreviewError = ref('')
-function openImagePreview(kind: 'body' | 'xray') {
+const imagePreviewBusy = ref(false)
+let imagePreviewSeq = 0
+function closeImagePreview() {
+  imagePreviewSeq++
+  imagePreviewBusy.value = false
+  imagePreview.value = null
+}
+async function openImagePreview(kind: 'body' | 'xray') {
   imagePreviewError.value = ''
   const panel = kind === 'xray' ? xrayBoxPanelRef.value : bodyView.value === 'body' ? bodyPcPanelRef.value : bodyCloudPanelRef.value
-  if (!panel?.ready) return
+  if (!panel?.ready || imagePreviewBusy.value) return
+  const label = kind === 'xray' ? `透视影像 · ${xrayViewLabel.value}` : `车身影像 · ${bodyViewLabel.value}`
+  const seq = ++imagePreviewSeq
+  const sessionId = getInspectionSessionId()
+  const isCurrent = () => seq === imagePreviewSeq && sessionId === getInspectionSessionId()
+  imagePreviewBusy.value = true
   try {
-    imagePreview.value = [{ label: kind === 'xray' ? `透视影像 · ${xrayViewLabel.value}` : `车身影像 · ${bodyViewLabel.value}`, src: panel.getPreviewImage() }]
+    let src: string
+    if (kind === 'body' && bodyView.value !== 'body') src = panel.getPreviewImage()
+    else {
+      const snapshot = (panel as ImagePanel).getImageSnapshot()
+      src = await resolveImagePreview(snapshot, () => requestOriginalCrop(snapshot))
+    }
+    if (isCurrent()) imagePreview.value = [{ label, src }]
   } catch (error) {
-    imagePreviewError.value = error instanceof Error ? error.message : '影像预览失败，请重试'
+    if (isCurrent()) imagePreviewError.value = error instanceof Error ? error.message : '高清原图读取失败，请重试'
+  } finally {
+    if (seq === imagePreviewSeq) imagePreviewBusy.value = false
   }
 }
 let cropReqSeq = 0
@@ -1294,7 +1316,7 @@ async function onXrayBoxCrop(payload: CropBoxPayload) {
   liveCropPreviewUrl.value = ''
   bodyCaptureError.value = ''
   try {
-    // 面板可调色阶，右侧局部按所见帧定位后从原始图裁切。
+    // 从所见帧的原图裁切，再应用该帧固定的色阶/伪彩参数。
     const url = await resolveCropPreview(payload, () => requestOriginalCrop(payload))
     if (seq !== cropReqSeq) return
     liveCropPreviewUrl.value = url
@@ -2271,6 +2293,7 @@ function doReset() {
   xrayView.value = '200'
   xrayImageUrls.value = { '200': '', '160': '', mosaic: '' }
   onDeleteCropBoxes()
+  closeImagePreview()
   resetXrayProcessState()
   aiLoadRateLastKey = ''
   stopAiLoadRate()
@@ -3281,6 +3304,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  closeImagePreview()
   document.removeEventListener('click', onXrayDocClick)
   clearTimeout(submitNoticeTimer)
   stopAiLoadRate()
@@ -3360,7 +3384,7 @@ const anyDialogOpen = computed(
             <button type="button" class="header-icon-btn header-icon-swap" title="切换视角" @click="onBodyViewSwap">
               <img src="/assets/img/a_leftright.png" alt="" />
             </button>
-            <button type="button" class="body-capture-btn" :disabled="!bodyCanCapture" title="全屏预览车身影像" @click="openImagePreview('body')">预览</button>
+            <button type="button" class="body-capture-btn" :disabled="!bodyCanCapture || imagePreviewBusy" title="全屏预览车身高清影像" @click="openImagePreview('body')">{{ imagePreviewBusy ? '读取中…' : '预览' }}</button>
           </div>
           <div v-if="bodyCloudGeometry" class="body-cloud-host" :class="{ 'cloud-offscreen': bodyView === 'body' }">
           <BodyCloud3DPanel
@@ -3435,7 +3459,7 @@ const anyDialogOpen = computed(
             <button type="button" class="header-icon-btn header-icon-swap" title="切换视角" @click="onXrayViewSwap">
               <img src="/assets/img/a_leftright.png" alt="" />
             </button>
-            <button type="button" class="body-capture-btn" :disabled="!xrayBoxPanelRef?.ready" title="全屏预览透视影像" @click="openImagePreview('xray')">预览</button>
+            <button type="button" class="body-capture-btn" :disabled="!xrayBoxPanelRef?.ready || imagePreviewBusy" title="全屏预览透视高清影像" @click="openImagePreview('xray')">{{ imagePreviewBusy ? '读取中…' : '预览' }}</button>
           </div>
           <!-- 与车身框图相同：在色阶/伪彩结果上画框，裁切进实时视频区（不测距） -->
           <BodyPointCloudPanel
@@ -3443,6 +3467,7 @@ const anyDialogOpen = computed(
             placeholder="透视影像"
             :image-url="xrayDisplayUrl || undefined"
             :source-temp-url="xrayDisplaySource || undefined"
+            :processing-options="xrayDisplayOptions"
             view="body"
             :capture-mode="true"
             @crop="onXrayBoxCrop"
@@ -3877,7 +3902,7 @@ const anyDialogOpen = computed(
       @close="onStopConfirmNo"
     />
 
-    <ImageGalleryDialog v-if="imagePreview" :items="imagePreview" full-screen @close="imagePreview = null" />
+    <ImageGalleryDialog v-if="imagePreview" :items="imagePreview" full-screen @close="closeImagePreview" />
     <QtMessageBox v-if="imagePreviewError" title="影像预览" icon="warning" :buttons="['ok']" :message="imagePreviewError" @ok="imagePreviewError = ''" @close="imagePreviewError = ''" />
     <!-- 透视图删除 — 对齐 onPreviewTansDel：确认 / 确定要删除透视图 ？ -->
     <QtMessageBox

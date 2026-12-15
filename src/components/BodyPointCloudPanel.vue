@@ -7,6 +7,7 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { cropLoadedImage, type CropBoxPayload } from '@/utils/cropPreview'
+import type { ProcessOptions } from '@/utils/imageProcess'
 
 export type BodyPcView = 'body' | 'top' | 'side'
 
@@ -14,6 +15,7 @@ const props = defineProps<{
   imageUrl?: string
   /** 成对原图对应的预览 temp URL；缺省用 imageUrl（车身）；透视色阶后仍指向源 temp */
   sourceTempUrl?: string
+  processingOptions?: ProcessOptions
   view: BodyPcView
   /** 投影原图的米/像素，跟随后端降分辨率同步更新。 */
   metersPerPixel?: number
@@ -67,12 +69,13 @@ const imgRef = ref<HTMLImageElement | null>(null)
 const displayedUrl = ref('')
 const displayedSource = ref('')
 const fitted = ref(false)
-type FrameRequest = { url: string; source: string; view: BodyPcView }
+type FrameRequest = { url: string; source: string; view: BodyPcView; processingOptions?: ProcessOptions }
 type DecodedFrame = FrameRequest & { image: HTMLImageElement }
 let generation = 0
 let loadingImage: HTMLImageElement | null = null
 let latestRequest: FrameRequest | null = null
 let pendingFrame: DecodedFrame | null = null
+let displayedFrame: DecodedFrame | null = null
 const imgW = ref(0)
 const imgH = ref(0)
 const ready = computed(() => imgW.value > 0 && imgH.value > 0)
@@ -292,6 +295,7 @@ function commitFrame(frame: DecodedFrame) {
     return
   }
   pendingFrame = null
+  displayedFrame = frame
   displayedUrl.value = frame.url
   displayedSource.value = frame.source
   imgW.value = frame.image.naturalWidth
@@ -353,6 +357,7 @@ function clearFrame() {
   loadingImage = null
   latestRequest = null
   pendingFrame = null
+  displayedFrame = null
   fitted.value = false
   displayedUrl.value = displayedSource.value = ''
   resetState()
@@ -385,9 +390,10 @@ function isNearLine(clientX: number) {
 function emitCrop(box: Box) {
   const sourceTempUrl = displayedSource.value
   try {
-    if (!imgRef.value) throw new Error('图片尚未加载，无法截图')
-    const fallbackImage = cropLoadedImage(imgRef.value, box)
-    emit('crop', { x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2, sourceTempUrl, displayWidth: imgW.value, displayHeight: imgH.value, fallbackImage })
+    if (!displayedFrame) throw new Error('图片尚未加载，无法截图')
+    const fallbackImage = cropLoadedImage(displayedFrame.image, box)
+    emit('crop', { x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2, sourceTempUrl, displayWidth: imgW.value, displayHeight: imgH.value, fallbackImage,
+      ...(displayedFrame.processingOptions ? { processingOptions: { ...displayedFrame.processingOptions } } : {}) })
   } catch (error) {
     emit('captureError', error instanceof Error ? error.message : '截图失败，请重新框选')
   }
@@ -527,11 +533,12 @@ watch(() => props.captureMode, () => {
   flushPendingFrame()
 })
 watch(
-  () => [props.imageUrl, props.sourceTempUrl, props.view] as const,
-  ([url, source, view], previous) => {
+  () => [props.imageUrl, props.sourceTempUrl, props.view, props.processingOptions] as const,
+  ([url, source, view, processingOptions], previous) => {
     if (!url) { clearFrame(); return }
     if (previous && previous[2] !== view) clearFrame()
-    latestRequest = { url, source: (source || url).trim(), view }
+    latestRequest = { url, source: (source || url).trim(), view,
+      ...(processingOptions ? { processingOptions: { ...processingOptions } } : {}) }
     void loadNextFrame()
   },
   { immediate: true },
@@ -550,8 +557,16 @@ onUnmounted(() => {
 defineExpose({
   clearBoxes: () => { clearBoxes(); flushPendingFrame() },
   ready,
+  getImageSnapshot: (): CropBoxPayload => {
+    if (!displayedFrame || !ready.value) throw new Error('图片尚未加载，无法预览')
+    const image = displayedFrame.image
+    return { x1: 0, y1: 0, x2: image.naturalWidth, y2: image.naturalHeight,
+      sourceTempUrl: displayedFrame.source, displayWidth: image.naturalWidth, displayHeight: image.naturalHeight,
+      fallbackImage: '',
+      ...(displayedFrame.processingOptions ? { processingOptions: { ...displayedFrame.processingOptions } } : {}) }
+  },
   getPreviewImage: () => {
-    const image = imgRef.value
+    const image = displayedFrame?.image
     if (!image || !ready.value) throw new Error('图片尚未加载，无法预览')
     // 从已加载图像读取，临时接口过期后仍可查看；保留当前透视色阶与伪彩。
     return cropLoadedImage(image, { x1: 0, y1: 0, x2: image.naturalWidth, y2: image.naturalHeight })

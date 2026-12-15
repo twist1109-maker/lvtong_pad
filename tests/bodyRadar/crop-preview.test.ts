@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveCropPreview, type CropBoxPayload } from '../../src/utils/cropPreview.ts'
+import { resolveCropPreview, resolveImagePreview, type CropBoxPayload } from '../../src/utils/cropPreview.ts'
 import { panelPreviewUrl } from '../../src/utils/panelPreview.ts'
 
 const payload: CropBoxPayload = { x1: 0, y1: 0, x2: 100, y2: 50, sourceTempUrl: '/api/temp-images/source', fallbackImage: 'data:image/png;base64,displayed' }
@@ -41,4 +41,20 @@ test('stored and inline displayed images can be cropped without the temporary-im
     const image = await resolveCropPreview({ ...payload, sourceTempUrl }, async () => { assert.fail('must not request a temp crop') })
     assert.equal(image, payload.fallbackImage)
   }
+})
+
+test('HD preview reads the saved original instead of the displayed thumbnail', async () => {
+  const original = '/api/images/session_assets/' + 'a'.repeat(64) + '.png'
+  const result = await resolveImagePreview({ ...payload, sourceTempUrl: original },
+    async () => { assert.fail('saved original does not need a crop request') },
+    async url => { assert.equal(url, original); return 'data:image/png;base64,full-resolution' })
+  assert.equal(result, 'data:image/png;base64,full-resolution')
+})
+
+test('HD preview resolves paired temporary originals and reports expiry without substituting a thumbnail', async () => {
+  assert.equal(await resolveImagePreview(payload, async () => '/original', async url => {
+    assert.equal(url, '/original'); return 'data:image/png;base64,full-resolution'
+  }), 'data:image/png;base64,full-resolution')
+  await assert.rejects(resolveImagePreview(payload, async () => { throw new Error('expired') }), /expired/)
+  await assert.rejects(resolveImagePreview(payload, async () => '/original', async () => 'text/html'), /原图读取失败/)
 })

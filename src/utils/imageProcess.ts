@@ -121,6 +121,8 @@ const PREVIEW_MAX_EDGE = 1600
 export async function processImage(
   sourceUrl: string,
   options: ProcessOptions = {},
+  /** 0 保留原始像素，仅用于主动打开高清预览或裁块；实时面板仍限1600。 */
+  maxEdge = PREVIEW_MAX_EDGE,
 ): Promise<string> {
   const {
     gamma = 2.0,
@@ -133,7 +135,7 @@ export async function processImage(
   const srcW = img.naturalWidth || img.width
   const srcH = img.naturalHeight || img.height
   const edge = Math.max(srcW, srcH)
-  const scale = edge > PREVIEW_MAX_EDGE ? PREVIEW_MAX_EDGE / edge : 1
+  const scale = maxEdge > 0 && edge > maxEdge ? maxEdge / edge : 1
   const w = Math.max(1, Math.round(srcW * scale))
   const h = Math.max(1, Math.round(srcH * scale))
 
@@ -175,5 +177,5 @@ export async function processImage(
   }
 
   ctx.putImageData(imageData, 0, 0)
-  return canvas.toDataURL('image/jpeg', 0.85)
+  return maxEdge === 0 ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.85)
 }

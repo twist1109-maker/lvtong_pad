@@ -26,6 +26,10 @@ let previousFocus: HTMLElement | null = null
 
 const index = ref(0)
 const scale = ref(1)
+const nativeSize = ref(false)
+const imageWidth = ref(0)
+const imageHeight = ref(0)
+const imageError = ref(false)
 const offsetX = ref(0)
 const offsetY = ref(0)
 
@@ -59,15 +63,35 @@ const canNext = computed(() => index.value < props.items.length - 1)
 const imgStyle = computed(() => ({
   transform: `translate(${offsetX.value}px, ${offsetY.value}px) scale(${scale.value})`,
   transition: dragging.value ? 'none' : 'transform 0.12s ease',
-  cursor: scale.value > 1 ? (dragging.value ? 'grabbing' : 'grab') : 'default',
+  cursor: nativeSize.value || scale.value > 1 ? (dragging.value ? 'grabbing' : 'grab') : 'default',
+  ...(nativeSize.value ? { width: `${imageWidth.value}px`, height: `${imageHeight.value}px`, maxWidth: 'none', maxHeight: 'none', flexShrink: '0' } : {}),
 }))
 
 function resetView() {
+  nativeSize.value = false
   scale.value = 1
   offsetX.value = 0
   offsetY.value = 0
   dragging.value = false
 }
+
+function showNativeSize() {
+  resetView()
+  nativeSize.value = true
+}
+
+function onImageLoad(event: Event) {
+  const image = event.target as HTMLImageElement
+  imageWidth.value = image.naturalWidth
+  imageHeight.value = image.naturalHeight
+  imageError.value = false
+}
+
+watch(() => current.value?.src, () => {
+  imageWidth.value = imageHeight.value = 0
+  imageError.value = false
+  resetView()
+})
 
 function goPrev() {
   if (canPrev.value) index.value -= 1
@@ -84,7 +108,7 @@ function zoomIn() {
 function zoomOut() {
   const next = Math.max(0.3, Number((scale.value - 0.15).toFixed(2)))
   scale.value = next
-  if (next <= 1) {
+  if (next <= 1 && !nativeSize.value) {
     offsetX.value = 0
     offsetY.value = 0
   }
@@ -97,7 +121,7 @@ function onWheel(e: WheelEvent) {
 }
 
 function onPointerDown(e: PointerEvent) {
-  if (scale.value <= 1) return
+  if (!nativeSize.value && scale.value <= 1) return
   // 只响应左键
   if (e.button !== 0) return
   dragging.value = true
@@ -158,12 +182,14 @@ onUnmounted(() => {
             </template>
             <span class="zoom-tip">
               滚轮缩放 {{ Math.round(scale * 100) }}%
-              <template v-if="scale > 1"> · 按住拖动</template>
+              <template v-if="fullScreen && imageWidth"> · {{ imageWidth }} × {{ imageHeight }} 像素</template>
+              <template v-if="nativeSize || scale > 1"> · 按住拖动</template>
             </span>
           </span>
           <div v-if="fullScreen" class="zoom-controls">
             <button type="button" :disabled="scale <= 0.3" @click="zoomOut">缩小</button>
             <button type="button" @click="resetView">适应窗口</button>
+            <button type="button" :disabled="!imageWidth" @click="showNativeSize">原始尺寸（1:1）</button>
             <button type="button" :disabled="scale >= 5" @click="zoomIn">放大</button>
           </div>
           <button type="button" class="gallery-close" title="关闭" @click="emit('close')">×</button>
@@ -189,13 +215,15 @@ onUnmounted(() => {
             @lostpointercapture="dragging = false"
           >
             <img
-              v-if="current"
+              v-if="current && !imageError"
               :src="current.src"
               :alt="current.label"
               :style="imgStyle"
               draggable="false"
+              @load="onImageLoad"
+              @error="imageError = true"
             />
-            <div v-else class="gallery-empty">暂无图片</div>
+            <div v-else class="gallery-empty">{{ imageError ? '图片加载失败，请关闭后重试' : '暂无图片' }}</div>
           </div>
           <button
             v-if="items.length > 1"

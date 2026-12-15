@@ -1,3 +1,5 @@
+import { processImage, type ProcessOptions } from './imageProcess.ts'
+
 export type CropBoxPayload = {
   x1: number
   y1: number
@@ -8,6 +10,8 @@ export type CropBoxPayload = {
   displayHeight?: number
   /** 松开鼠标时从已加载图像裁出，独立于服务端临时缓存。 */
   fallbackImage: string
+  /** 已显示帧的处理参数，不读取之后调整的控件值。 */
+  processingOptions?: ProcessOptions
 }
 
 export function cropLoadedImage(image: HTMLImageElement, box: Pick<CropBoxPayload, 'x1' | 'y1' | 'x2' | 'y2'>): string {
@@ -38,6 +42,34 @@ async function readImage(url: string): Promise<string> {
   })
 }
 
+async function renderOriginal(image: string, options?: ProcessOptions): Promise<string> {
+  if (!image.startsWith('data:image/')) throw new Error('原图读取失败，请重试')
+  return options ? processImage(image, options, 0) : image
+}
+
+/** 高清预览固定在点击时所见帧；原图不可用时明确报错。 */
+export async function resolveImagePreview(
+  snapshot: CropBoxPayload,
+  requestOriginal: () => Promise<string>,
+  materialize = readImage,
+): Promise<string> {
+  const source = snapshot.sourceTempUrl.startsWith('/api/temp-images/')
+    ? await requestOriginal() : snapshot.sourceTempUrl
+  return renderOriginal(await materialize(source), snapshot.processingOptions)
+}
+
+async function cropInlineOriginal(payload: CropBoxPayload): Promise<string> {
+  const image = new Image()
+  image.src = payload.sourceTempUrl
+  await image.decode()
+  const width = payload.displayWidth || image.naturalWidth
+  const height = payload.displayHeight || image.naturalHeight
+  return cropLoadedImage(image, {
+    x1: payload.x1 * image.naturalWidth / width, x2: payload.x2 * image.naturalWidth / width,
+    y1: payload.y1 * image.naturalHeight / height, y2: payload.y2 * image.naturalHeight / height,
+  })
+}
+
 /** 优先保留原图分辨率；缓存失效时使用已显示的图。预览与提交均持有图片数据。 */
 export async function resolveCropPreview(
   payload: CropBoxPayload,
@@ -48,15 +80,18 @@ export async function resolveCropPreview(
     // 共享面板现在展示缩略图，不能把缩略裁块冒充原始分辨率。
     const original = await materialize(await requestOriginal())
     if (!original.startsWith('data:image/')) throw new Error('原图裁切失败，请重试')
-    return original
+    return renderOriginal(original, payload.processingOptions)
   }
   if (payload.sourceTempUrl.startsWith('/api/temp-images/')) {
     try {
       const image = await materialize(await requestOriginal())
-      if (image.startsWith('data:image/')) return image
+      if (image.startsWith('data:image/')) return await renderOriginal(image, payload.processingOptions)
     } catch (error) {
       console.info('[crop] 原图缓存不可用，使用页面已加载的影像', error)
     }
+  }
+  if (payload.processingOptions && !payload.sourceTempUrl.startsWith('/api/temp-images/')) {
+    return renderOriginal(await cropInlineOriginal(payload), payload.processingOptions)
   }
   if (!payload.fallbackImage.startsWith('data:image/')) throw new Error('没有可用的截图，请重新框选')
   return payload.fallbackImage
