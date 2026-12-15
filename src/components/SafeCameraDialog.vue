@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import PerimeterCameraPanel from '@/components/PerimeterCameraPanel.vue'
-import { SAFE_CAMERA_WHEP_URL, SAFE_RIGHT_CAMERA_WHEP_URL } from '@/config/liveVideo'
+import AiPerimeterCameraPanel from '@/components/AiPerimeterCameraPanel.vue'
+import { SAFE_RIGHT_CAMERA_WHEP_URL } from '@/config/liveVideo'
 
 const emit = defineEmits<{ close: [] }>()
 </script>
@@ -10,7 +11,7 @@ const emit = defineEmits<{ close: [] }>()
     <div class="perimeter-dialog" role="dialog" aria-modal="true" aria-label="周界监控" @click.stop>
       <h2>周界监控</h2>
       <div class="camera-grid">
-        <PerimeterCameraPanel label="周界左" :whep-url="SAFE_CAMERA_WHEP_URL" />
+        <AiPerimeterCameraPanel />
         <PerimeterCameraPanel label="周界右" :whep-url="SAFE_RIGHT_CAMERA_WHEP_URL" />
       </div>
       <button type="button" class="close-button" @click="emit('close')">关闭</button>
