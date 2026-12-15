@@ -4,6 +4,7 @@ import { useAuthStore } from '@/stores/useAuthStore'
 import { useWsStore } from '@/stores/useWsStore'
 import { request } from '@/api/request'
 import { InspectionSessionSync, materializeDraftImages, type Draft, type SessionSnapshot } from '@/services/inspectionSessionSync'
+import { completedAiImage } from '@/services/inspectionAiInputs'
 import { createInspectionDraftOutbox } from '@/services/inspectionDraftOutbox'
 import { setInspectionSessionId, getInspectionSessionId, getInspectionClientId } from '@/services/inspectionSessionContext'
 import { getCurrentUserApi } from '@/api/auth'
@@ -617,10 +618,10 @@ let applyingAiField = false
 let aiResultsPaused = false
 function manualField(field: ManualAiField) { manualFields.value[field] = true; aiMarks.value[field] = '' }
 function hasAiMark(field: AiField, value: string) {
-  if ((field === 'truckType' || field === 'containerType') && aiContext.value.truck?.source !== bodyImageUrls.value.body) return false
+  if ((field === 'truckType' || field === 'containerType') && aiContext.value.truck?.source !== aiTruckImage.value) return false
   if (field === 'plate' && (aiContext.value.license?.plateSource ?? aiContext.value.license?.source) !== licensePaths.value.license) return false
   if (field === 'weightRange' && value !== weightRangeHint.value) return false
-  if (field === 'loadRate' && (aiContext.value.load?.source !== aiLoadRateImage.value || aiContext.value.load?.container !== form.value.containerType)) return false
+  if (field === 'loadRate' && (aiContext.value.load?.source !== aiLoadRateSource.value || aiContext.value.load?.container !== form.value.containerType)) return false
   return !!value && aiMarks.value[field] === value
 }
 function canFillAi(field: ManualAiField) {
@@ -674,11 +675,21 @@ function onAgriculturalConfirm(items: { productCode: string; varietyName: string
   aiMarks.value.goods = items.length && items.every(item => goodsRecommendations.value.some(g => g.code === item.productCode)) ? form.value.goodsProductCode : ''
 }
 
-/** AI满载率：拼接图或200透视图 + 车厢类型，连续出图防抖后计算。 */
+/** 满载率使用已完成的透视图和本轮货箱识别结果；货品推荐仍使用其原有图片入口。 */
 const aiLoadRateImage = computed(() => xrayImageUrls.value.mosaic || xrayImageUrls.value['200'])
+const aiTruckImage = computed(() => intakeSession.value
+  ? completedAiImage(intakeSession.value, 'body:1', bodyImageUrls.value.body)
+  : appConfig.useMock ? bodyImageUrls.value.body : '')
+const aiLoadRateSource = computed(() => intakeSession.value
+  ? completedAiImage(intakeSession.value, xrayImageUrls.value.mosaic ? 'transparent:3' : 'transparent:1', aiLoadRateImage.value)
+  : appConfig.useMock ? aiLoadRateImage.value : '')
+const aiLoadInputsReady = computed(() => !!form.value.containerType && (!!manualFields.value.containerType
+  || (!!aiTruckImage.value && aiContext.value.truck?.source === aiTruckImage.value
+    && aiMarks.value.containerType === form.value.containerType)))
 const aiLoadRateBusy = ref(false)
 const aiLoadRateStatus = ref('')
 const aiLoadRateError = ref(false)
+const aiLoadRateHint = computed(() => aiLoadRateStatus.value || (aiLoadRateSource.value && !aiLoadInputsReady.value ? '等待车型/货箱识别结果' : ''))
 let aiLoadRateSeq = 0
 let aiLoadRateLastKey = ''
 let aiLoadRateTimer: ReturnType<typeof setTimeout> | null = null
@@ -696,14 +707,14 @@ function stopAiLoadRate() {
 }
 
 async function runAiLoadRateSilent(mosaic: string, containerCode: string, containerName: string) {
-  if (!canFillAi('loadRate') || !mosaic || !containerCode) return
+  if (!canFillAi('loadRate') || !mosaic || !containerCode || !aiLoadInputsReady.value) return
   const key = `${mosaic}||${containerCode}`
   aiLoadRateLastKey = key
   const seq = ++aiLoadRateSeq
   const sessionId = getInspectionSessionId()
-  const loadBaseRevision = sharedSession.snapshot?.revision ?? 0
+  let loadBaseRevision = sharedSession.snapshot?.revision ?? 0
   const current = () => seq === aiLoadRateSeq && !aiResultsPaused && sessionId === getInspectionSessionId()
-    && mosaic === aiLoadRateImage.value && containerCode === form.value.containerType && canFillAi('loadRate')
+    && mosaic === aiLoadRateSource.value && containerCode === form.value.containerType && canFillAi('loadRate') && aiLoadInputsReady.value
   const controller = new AbortController()
   aiLoadRateController?.abort()
   aiLoadRateController = controller
@@ -712,6 +723,10 @@ async function runAiLoadRateSilent(mosaic: string, containerCode: string, contai
   aiLoadRateStatus.value = 'AI计算中…'
   aiLoadRateError.value = false
   try {
+    // 先确认货箱AI结果已进入共享草稿，避免极速返回的装载率与货箱同批上传而被来源校验拒绝。
+    if (!appConfig.useMock) await sharedSession.flushRequired()
+    if (!current()) return
+    loadBaseRevision = sharedSession.snapshot?.revision ?? 0
     const imgRes = await fetchAiImage(mosaic, controller.signal)
     if (!imgRes.ok) throw new Error(`读取拼接图失败: HTTP ${imgRes.status}`)
     const blob = await imgRes.blob()
@@ -764,27 +779,27 @@ async function runAiLoadRateSilent(mosaic: string, containerCode: string, contai
 }
 
 function scheduleAiLoadRate(force = false) {
-  if (aiResultsPaused || !canFillAi('loadRate') || !aiLoadRateImage.value || !form.value.containerType) return
+  if (aiResultsPaused || !canFillAi('loadRate') || !aiLoadRateSource.value || !aiLoadInputsReady.value) return
   if (!force && hasAiMark('loadRate', form.value.loadRate)) return
-  if (aiLoadRateBusy.value && aiLoadRateLastKey === `${aiLoadRateImage.value}||${form.value.containerType}`) return
+  if (aiLoadRateBusy.value && aiLoadRateLastKey === `${aiLoadRateSource.value}||${form.value.containerType}`) return
   aiLoadRateBusy.value = true
   aiLoadRateStatus.value = 'AI计算中…'
   aiLoadRateError.value = false
   if (aiLoadRateTimer) clearTimeout(aiLoadRateTimer)
   aiLoadRateTimer = setTimeout(() => {
     aiLoadRateTimer = null
-    const mosaic = aiLoadRateImage.value
+    const mosaic = aiLoadRateSource.value
     const code = form.value.containerType
-    if (!mosaic || !code || !canFillAi('loadRate')) { aiLoadRateBusy.value = false; return }
+    if (!mosaic || !code || !canFillAi('loadRate') || !aiLoadInputsReady.value) { aiLoadRateBusy.value = false; return }
     const container = containerTypeOptions.value.find((t) => t.type_code === code)
     const name = container?.type_name || ''
     if (!force && hasAiMark('loadRate', form.value.loadRate)) { aiLoadRateBusy.value = false; aiLoadRateStatus.value = ''; return }
     void runAiLoadRateSilent(mosaic, code, name)
-  }, 1200)
+  }, 0)
 }
 
 watch(
-  [() => aiLoadRateImage.value, () => form.value.containerType],
+  [() => aiLoadRateSource.value, () => form.value.containerType, () => aiLoadInputsReady.value],
   ([mosaic, code]) => {
     // 保留旧AI值的归属，供新结果更新；显示标记由图片来源和货箱类型判断。
     stopAiLoadRate()
@@ -804,10 +819,25 @@ watch(() => manualFields.value.loadRate, manual => {
 
 /** AI 货车/货箱类型（静默）：车身影像「车身图」到位后自动识别 */
 const aiTruckRealBusy = ref(false)
+const aiTruckRealError = ref('')
+const aiTruckRealStatus = computed(() => aiTruckRealBusy.value ? '车型/货箱识别中…' : aiTruckRealError.value
+  || (aiTruckImage.value && aiContext.value.truck?.source === aiTruckImage.value && !form.value.truckType
+    && aiTruckRealLastWheel > 0 && aiTruckRealLastWheel <= 2 ? `已识别${aiTruckRealLastWheel}轴，待车牌和牌色确认车型` : ''))
 let aiTruckRealSeq = 0
 let aiTruckRealLastKey = ''
 let aiTruckRealLastWheel = 0
 let aiTruckRealTimer: ReturnType<typeof setTimeout> | null = null
+let aiTruckRealController: AbortController | null = null
+
+function stopAiTruckReal() {
+  aiTruckRealSeq++
+  if (aiTruckRealTimer) clearTimeout(aiTruckRealTimer)
+  aiTruckRealTimer = null
+  aiTruckRealController?.abort()
+  aiTruckRealController = null
+  aiTruckRealBusy.value = false
+  aiTruckRealError.value = ''
+}
 
 /** 两轮车：蓝牌(0)/渐变绿(4)→一型，有色其余→二型；未选色/车牌空不赋值。与后端一致 */
 function isUsablePlate(plate: string): boolean {
@@ -832,7 +862,7 @@ function truckTypeFromWheels(wheelCount: number, plateColor: string, plate: stri
 }
 
 function applyTruckTypeFromLastWheels() {
-  if (aiTruckRealLastWheel <= 0 || aiTruckRealLastWheel > 2) return
+  if (aiTruckRealLastWheel <= 0 || !aiTruckImage.value || aiContext.value.truck?.source !== aiTruckImage.value) return
   const code = truckTypeFromWheels(
     aiTruckRealLastWheel,
     form.value.plateColor,
@@ -849,12 +879,20 @@ async function runAiTruckRealSilent(bodyUrl: string) {
   if (aiTruckRealBusy.value && aiTruckRealLastKey === bodyUrl) return
   aiTruckRealLastKey = bodyUrl
   const seq = ++aiTruckRealSeq
+  const sessionId = getInspectionSessionId()
+  const current = () => seq === aiTruckRealSeq && !aiResultsPaused && sessionId === getInspectionSessionId() && bodyUrl === aiTruckImage.value
   const truckBaseRevision = sharedSession.snapshot?.revision ?? 0
+  const controller = new AbortController()
+  aiTruckRealController?.abort()
+  aiTruckRealController = controller
+  const timer = setTimeout(() => controller.abort(), 120000)
   aiTruckRealBusy.value = true
+  aiTruckRealError.value = ''
   try {
-    const imgRes = await fetchAiImage(bodyUrl)
+    const imgRes = await fetchAiImage(bodyUrl, controller.signal)
     if (!imgRes.ok) throw new Error(`读取车身图失败: HTTP ${imgRes.status}`)
     const blob = await imgRes.blob()
+    if (!current()) return
     const fd = new FormData()
     fd.append('image', new File([blob], 'body.jpg', { type: blob.type || 'image/jpeg' }))
     if (form.value.plateColor) {
@@ -868,9 +906,8 @@ async function runAiTruckRealSilent(bodyUrl: string) {
       localStorage.getItem('lvtong_token') || sessionStorage.getItem('lvtong_token')
     const headers: Record<string, string> = {}
     if (token) headers.Authorization = `Bearer ${token}`
-
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 120000)
+    if (sessionId) headers['X-Inspection-Session'] = sessionId
+    headers['X-Inspection-Client'] = getInspectionClientId()
     let res: Response
     try {
       res = await fetch(`${appConfig.apiBaseUrl}/imaging/ai-truck-real`, {
@@ -893,9 +930,10 @@ async function runAiTruckRealSilent(bodyUrl: string) {
         cratetype?: string
       }
     }
-    if (seq !== aiTruckRealSeq || aiResultsPaused) return
+    if (!current()) return
     if (!res.ok || json.code !== 0 || !json.data) {
       console.warn('[AI货车识别]', json.message || `HTTP ${res.status}`)
+      aiTruckRealError.value = '车型/货箱未识别成功，可手动填写'
       return
     }
     const d = json.data
@@ -914,32 +952,36 @@ async function runAiTruckRealSilent(bodyUrl: string) {
         `crate=${d.cratetype || '-'} container=${d.vehicle_container_type || '-'}`,
     )
   } catch (e) {
-    if (seq !== aiTruckRealSeq) return
+    if (!current()) return
+    aiTruckRealError.value = '车型/货箱未识别成功，可手动填写'
     console.warn('[AI货车识别]', e instanceof Error ? e.message : e)
   } finally {
+    clearTimeout(timer)
+    if (aiTruckRealController === controller) aiTruckRealController = null
     if (seq === aiTruckRealSeq) aiTruckRealBusy.value = false
   }
 }
 
 function scheduleAiTruckReal() {
-  if (aiResultsPaused) return
+  if (aiResultsPaused || !aiTruckImage.value) return
   aiTruckRealBusy.value = true
   if (aiTruckRealTimer) clearTimeout(aiTruckRealTimer)
   aiTruckRealTimer = setTimeout(() => {
     aiTruckRealTimer = null
-    const bodyUrl = bodyImageUrls.value.body
+    const bodyUrl = aiTruckImage.value
     if (!bodyUrl) { aiTruckRealBusy.value = false; return }
-    if (bodyUrl === aiTruckRealLastKey && form.value.truckType && form.value.containerType) {
+    if (bodyUrl === aiTruckRealLastKey && aiContext.value.truck?.source === bodyUrl && form.value.containerType) {
       aiTruckRealBusy.value = false
       return
     }
     void runAiTruckRealSilent(bodyUrl)
-  }, 400)
+  }, 0)
 }
 
 watch(
-  () => bodyImageUrls.value.body,
+  () => aiTruckImage.value,
   (url) => {
+    stopAiTruckReal()
     if (aiContext.value.truck?.source === url) {
       aiTruckRealLastWheel = aiContext.value.truck.wheelCount || 0
       aiTruckRealLastKey = url
@@ -1066,17 +1108,19 @@ async function loadPlateHistory(plate: string, sessionId: string) {
     }
     if (count <= 0) return
 
-    // 仅空字段回填；已有内容不覆盖（避免扫码/改车牌冲掉当前录入的行驶证等）
+    // 检测中的车型/货箱由当前采集结果回填，避免扫码历史值被标成人工值而锁住AI。
+    const allowHistoricalVehicleTypes = intakeSession.value?.phase !== 'detecting' && !aiTruckImage.value && !aiTruckRealBusy.value
+    // 其余字段仍按原规则补空。
     if (d.driver_phone && isFormBlank(form.value.phone)) {
       form.value.phone = d.driver_phone
     }
     if (d.gc_plate && isFormBlank(form.value.plateGc)) {
       form.value.plateGc = d.gc_plate
     }
-    if (d.vehicle_type && !manualFields.value.truckType && isFormBlank(form.value.truckType)) {
+    if (allowHistoricalVehicleTypes && d.vehicle_type && !manualFields.value.truckType && isFormBlank(form.value.truckType)) {
       form.value.truckType = d.vehicle_type
     }
-    if (d.vehicle_container_type && !manualFields.value.containerType && isFormBlank(form.value.containerType)) {
+    if (allowHistoricalVehicleTypes && d.vehicle_container_type && !manualFields.value.containerType && isFormBlank(form.value.containerType)) {
       form.value.containerType = d.vehicle_container_type
     }
     // 点云未到达前保留历史回填；本次最新点云到达后自动覆盖历史尺寸。
@@ -2299,11 +2343,7 @@ function doReset() {
   stopAiLoadRate()
   aiTruckRealLastKey = ''
   aiTruckRealLastWheel = 0
-  aiTruckRealSeq += 1
-  if (aiTruckRealTimer) {
-    clearTimeout(aiTruckRealTimer)
-    aiTruckRealTimer = null
-  }
+  stopAiTruckReal()
   aiLicenseCropLastKey = ''
   aiLicenseCropSeq += 1
   if (aiLicenseCropTimer) {
@@ -2466,6 +2506,7 @@ async function onSubmitConfirmYes(payload?: Parameters<typeof submitInspection>[
   submitting.value = true
   aiResultsPaused = true
   stopAiLoadRate()
+  stopAiTruckReal()
   aiLicenseCropSeq++; aiTruckRealSeq++; aiGoodsRealSeq++
   for (const timer of [aiLicenseCropTimer, aiTruckRealTimer, aiLoadRateTimer, aiGoodsRealTimer]) if (timer) clearTimeout(timer)
   aiLicenseCropBusy.value = false; aiTruckRealBusy.value = false; aiLoadRateBusy.value = false; aiGoodsRealBusy.value = false
@@ -3308,6 +3349,7 @@ onUnmounted(() => {
   document.removeEventListener('click', onXrayDocClick)
   clearTimeout(submitNoticeTimer)
   stopAiLoadRate()
+  stopAiTruckReal()
   aiLicenseCropSeq++; aiTruckRealSeq++; aiGoodsRealSeq++
   for (const timer of [aiLicenseCropTimer, aiTruckRealTimer, aiLoadRateTimer, aiGoodsRealTimer]) {
     if (timer) clearTimeout(timer)
@@ -3680,6 +3722,7 @@ const anyDialogOpen = computed(
               </select>
             </div>
 
+            <div v-if="aiTruckRealStatus" class="ai-truck-status" role="status">{{ aiTruckRealStatus }}</div>
             <div class="form-row">
               <label class="label-required"><span class="req-star">*</span>货物名称<AiMark v-if="hasAiMark('goods', form.goodsProductCode)" title="所选货物来自AI推荐，已经人工确认" />：</label>
               <input v-model="form.goods" class="field-input" placeholder="请选择农产品类型" readonly />
@@ -3699,8 +3742,8 @@ const anyDialogOpen = computed(
               <label>满载率约(%)<AiMark v-if="hasAiMark('loadRate', form.loadRate)" title="根据AI货物掩码计算，请核对" />：</label>
               <div class="field-input-wrap load-rate-field">
                 <input v-model="form.loadRate" class="field-input" placeholder="请输入满载率，区间0-100" @input="manualField('loadRate')" />
-                <span v-if="aiLoadRateStatus && !manualFields.loadRate" class="load-rate-hint" role="status">
-                  {{ aiLoadRateStatus }}
+                <span v-if="aiLoadRateHint && !manualFields.loadRate" class="load-rate-hint" role="status">
+                  {{ aiLoadRateHint }}
                   <button v-if="aiLoadRateError && !aiLoadRateBusy" type="button" @click="scheduleAiLoadRate(true)">重试</button>
                 </span>
               </div>
@@ -4543,6 +4586,7 @@ const anyDialogOpen = computed(
 .weight-in-range { color: #15803d; }
 .weight-out-of-range { color: #dc2626; }
 
+.ai-truck-status { color: #5f9182; font-size: 12px; text-align: right; padding: 0 8px 4px; }
 .load-rate-hint {
   color: #64748b;
   font-size: 12px;

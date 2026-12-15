@@ -12,6 +12,7 @@ export interface SessionSnapshot {
   submittedId?: number | null
   activeClientId?: string
   geometryCapture?: unknown
+  lcdPhotos?: { key: string; name?: string; url: string }[]
 }
 export interface DraftChange { path: string[]; value: unknown; origin?: 'ai'; aiGroup?: AiGroup; aiBaseRevision?: number }
 export interface PendingDraft {
