@@ -29,7 +29,7 @@ html .screen-scaler-stage {
   }
   .panel-form :is(.field-input, .field-value, .field-input-wrap) { min-width: 0; }
   .panel-form .form-body { overflow: visible; }
-  .capture-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .capture-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .capture-btn { width: 100%; }
   .app-header .title { min-width: 0; }
   .login-page .brand-title { font-size: 32px; white-space: normal; }

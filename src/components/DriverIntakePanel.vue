@@ -12,7 +12,7 @@ type SelectionSnapshot = SessionSnapshot & { intakeSelection?: Selection }
 type State = { items: Item[]; total: number; sessionId: string; revision: number; phase: string;
   selection: Selection | null; enabled: boolean; station_id: string;
   plate: string; sync: { last_error: string; last_success: number | null } | null }
-const props = defineProps<{ session: SessionSnapshot | null; beforeChange: () => Promise<void> }>()
+const props = defineProps<{ session: SessionSnapshot | null; beforeChange: () => Promise<void>; tile?: boolean }>()
 const emit = defineEmits<{ changed: [snapshot: SessionSnapshot] }>()
 const state = ref<State | null>(null)
 const open = ref(false), earlier = ref(false), query = ref(''), offset = ref(0)
@@ -223,9 +223,9 @@ onUnmounted(() => { disposed = true; clearTimeout(timer); clearPhotos() })
 </script>
 
 <template>
-  <section class="driver-intake-panel" aria-label="司机上传资料">
+  <section class="driver-intake-panel" :class="{ 'intake-tile': tile }" aria-label="司机上传资料">
     <div class="intake-summary">
-      <button ref="trigger" type="button" aria-haspopup="dialog" :aria-expanded="open" aria-controls="driver-intake-dialog" @click="open = true">司机上传资料 <span v-if="state">（{{ state.total }} 份）</span></button>
+      <button ref="trigger" type="button" :title="tile ? '待检：查看司机上传资料' : '司机上传资料'" aria-haspopup="dialog" :aria-expanded="open" aria-controls="driver-intake-dialog" @click="open = true">{{ tile ? '待检' : '司机上传资料' }} <span v-if="state">（{{ state.total }} 份）</span></button>
     </div>
     <Teleport to="body">
       <div v-if="open" class="intake-overlay" @click.self="closeDialog" @keydown="onDialogKeydown">
@@ -327,6 +327,11 @@ onUnmounted(() => { disposed = true; clearTimeout(timer); clearPhotos() })
 .intake-summary{display:flex;align-items:center;justify-content:center}
 .intake-status{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin:0 24px 10px;color:#74857f;font-size:12px}
 .intake-summary>button{background:#e6f4f0;border:1px solid #86c7bb;border-radius:4px;color:#176f67;cursor:pointer;padding:6px 10px;font-weight:600;white-space:nowrap}
+.intake-tile{width:100%;height:110px;min-width:0}
+.intake-tile .intake-summary{height:100%}
+.intake-tile .intake-summary>button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:100%;height:100%;min-width:0;padding:8px;border:2px dashed #86b8a9;border-radius:0;background:#f1f8f5;font:inherit;font-size:14px}
+.intake-tile .intake-summary>button:hover{background:#e6f4ee;border-color:#438d76}
+.intake-tile .intake-summary>button span{font-size:12px;color:#587d70}
 .intake-overlay{position:fixed;inset:0;z-index:1500;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:rgba(21,40,38,.4);color:#405256;font:14px/1.5 "Microsoft YaHei","PingFang SC",sans-serif;text-align:left}
 .intake-content{display:flex;flex-direction:column;width:min(1120px,100%);height:min(780px,calc(100dvh - 48px));min-height:0;background:#fff;border:1px solid #b8d5ce;border-radius:8px;box-shadow:0 16px 48px rgba(20,45,42,.25);overflow:hidden;box-sizing:border-box}
 .intake-content *{box-sizing:border-box}

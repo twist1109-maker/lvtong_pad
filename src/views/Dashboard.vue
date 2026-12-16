@@ -55,6 +55,7 @@ import CaptureCameraDialog from '@/components/capture/CaptureCameraDialog.vue'
 import type { CaptureKind } from '@/components/capture/CaptureCameraDialog.vue'
 import DrivingLicenseDialog from '@/components/capture/DrivingLicenseDialog.vue'
 import PasscodeScanDialog from '@/modules/padCapture/PasscodeScanDialog.vue'
+import PasscodeInfoDialog from '@/modules/padCapture/PasscodeInfoDialog.vue'
 import PasscodeScannerReceiver from '@/modules/padCapture/PasscodeScannerReceiver.vue'
 import type { PasscodeInfo } from '@/modules/padCapture/passcode'
 import { useBookingStore } from '@/modules/booking'
@@ -96,10 +97,17 @@ const showTalkDialog = ref(false)
 watch(() => bookingStore.dialogVisible, () => { showTalkDialog.value = false })
 /** 扫码仪在主页直接接收；点击图标直接打开当前终端摄像头。 */
 const showPasscodeScan = ref(false)
+const showPasscodeInfo = ref(false)
 const scannerEpoch = ref(0)
 
 function onPasscodeScan() {
+  showPasscodeInfo.value = false
   showPasscodeScan.value = true
+}
+
+function onPasscodeClick() {
+  if (passcode.value?.valid) showPasscodeInfo.value = true
+  else onPasscodeScan()
 }
 /** 从查验次数打开历史时的预填条件 */
 const historyPreset = ref<{
@@ -1192,7 +1200,7 @@ const captureButtons = [
 ]
 
 type CaptureKey = (typeof captureButtons)[number]['key']
-/** 缩略图槽位：采集按钮 + 通行码图（非按钮） */
+/** 缩略图槽位：六类照片和通行码；待检复用司机资料选择器。 */
 type ThumbKey = CaptureKey | 'passcode'
 
 /** 货物/证据主页缩略：最多展示 6 张，按张数排布 */
@@ -1991,6 +1999,7 @@ const aiSilentBusyHint = computed(() => {
 
 /** 通行码 14 字段（对齐 Qt PassCodeUtil::GetPassCodeInfoByCodeStr） */
 const passcode = ref<PasscodeInfo | null>(null)
+watch(passcode, value => { if (!value?.valid) showPasscodeInfo.value = false })
 
 /** Pad 本地识别与 PC／手机消息走同一回填入口，不依赖 WebSocket 才显示结果。 */
 function applyPasscode(pc: PasscodeInfo, image = '') {
@@ -2282,6 +2291,7 @@ function doReset() {
   captureDialog.value = null
   showLicenseDialog.value = false
   showPasscodeScan.value = false
+  showPasscodeInfo.value = false
   showCarSize.value = false
   showSubmitPreview.value = false
   submitPreview.value = null
@@ -3378,6 +3388,7 @@ const anyDialogOpen = computed(
     evidencePickerItems.value !== null ||
     showLicenseDialog.value ||
     showPasscodeScan.value ||
+    showPasscodeInfo.value ||
     showStopConfirmBox.value ||
     showStopResetBox.value ||
     stopErrorVisible.value ||
@@ -3609,65 +3620,74 @@ const anyDialogOpen = computed(
               <img src="/assets/img/image_capture.png" class="panel-icon" alt="" />
               <span class="panel-title">图像采集</span>
             </div>
-            <div class="capture-intake">
-              <DriverIntakePanel v-if="!appConfig.useMock && syncReady" :session="intakeSession"
-                :before-change="() => sharedSession.flushRequired()" @changed="snapshot => sharedSession.receive(snapshot)" />
-            </div>
             <div class="capture-actions">
               <DriverVoicePrompt v-if="!appConfig.useMock" />
             </div>
           </div>
           <div class="capture-grid">
-            <button
-              v-for="btn in captureButtons"
-              :key="btn.key"
-              type="button"
-              class="capture-btn"
-              :class="{
-                'has-thumb': captureBtnHasThumb(btn.key),
-                'license-split':
-                  btn.key === 'license' && !!(licensePaths.license || licensePaths.licenseGc),
-                'multi-thumbs-btn':
-                  (btn.key === 'goods' || btn.key === 'evidence') &&
-                  multiCaptureThumbs(btn.key).length > 0,
-              }"
-              :title="btn.label"
-              @click="onCaptureClick(btn.key)"
-            >
-              <template v-if="btn.key === 'license' && (licensePaths.license || licensePaths.licenseGc)">
-                <div class="license-split-inner">
-                  <div class="license-half">
-                    <img v-if="licensePaths.license" :src="licensePaths.license" alt="主行驶证" />
-                    <span v-else class="license-half-empty">主</span>
-                  </div>
-                  <div class="license-half">
-                    <img v-if="licensePaths.licenseGc" :src="licensePaths.licenseGc" alt="挂车证" />
-                    <span v-else class="license-half-empty">挂</span>
-                  </div>
-                </div>
-              </template>
-              <div
-                v-else-if="
-                  (btn.key === 'goods' || btn.key === 'evidence') &&
-                  multiCaptureThumbs(btn.key).length > 0
-                "
-                class="multi-thumbs"
-                :class="multiCaptureThumbClass(btn.key)"
+            <template v-for="btn in captureButtons" :key="btn.key">
+              <button
+                type="button"
+                class="capture-btn"
+                :class="{
+                  'has-thumb': captureBtnHasThumb(btn.key),
+                  'license-split':
+                    btn.key === 'license' && !!(licensePaths.license || licensePaths.licenseGc),
+                  'multi-thumbs-btn':
+                    (btn.key === 'goods' || btn.key === 'evidence') &&
+                    multiCaptureThumbs(btn.key).length > 0,
+                }"
+                :title="btn.label"
+                @click="onCaptureClick(btn.key)"
               >
+                <template v-if="btn.key === 'license' && (licensePaths.license || licensePaths.licenseGc)">
+                  <div class="license-split-inner">
+                    <div class="license-half">
+                      <img v-if="licensePaths.license" :src="licensePaths.license" alt="主行驶证" />
+                      <span v-else class="license-half-empty">主</span>
+                    </div>
+                    <div class="license-half">
+                      <img v-if="licensePaths.licenseGc" :src="licensePaths.licenseGc" alt="挂车证" />
+                      <span v-else class="license-half-empty">挂</span>
+                    </div>
+                  </div>
+                </template>
+                <div
+                  v-else-if="
+                    (btn.key === 'goods' || btn.key === 'evidence') &&
+                    multiCaptureThumbs(btn.key).length > 0
+                  "
+                  class="multi-thumbs"
+                  :class="multiCaptureThumbClass(btn.key)"
+                >
+                  <img
+                    v-for="(src, idx) in multiCaptureThumbs(btn.key)"
+                    :key="`${btn.key}-${idx}-${src.slice(-12)}`"
+                    :src="src"
+                    :alt="`${btn.label}${idx + 1}`"
+                  />
+                </div>
                 <img
-                  v-for="(src, idx) in multiCaptureThumbs(btn.key)"
-                  :key="`${btn.key}-${idx}-${src.slice(-12)}`"
-                  :src="src"
-                  :alt="`${btn.label}${idx + 1}`"
+                  v-else-if="captureThumbs[btn.key]"
+                  :src="captureThumbs[btn.key]"
+                  :alt="btn.label"
+                  class="capture-thumb"
                 />
-              </div>
-              <img
-                v-else-if="captureThumbs[btn.key]"
-                :src="captureThumbs[btn.key]"
-                :alt="btn.label"
-                class="capture-thumb"
-              />
-              <span v-else>{{ btn.label }}</span>
+                <span v-else>{{ btn.label }}</span>
+              </button>
+              <template v-if="btn.key === 'top'">
+                <DriverIntakePanel v-if="!appConfig.useMock && syncReady" tile :session="intakeSession"
+                  :before-change="() => sharedSession.flushRequired()" @changed="snapshot => sharedSession.receive(snapshot)" />
+                <button v-else type="button" class="capture-btn" title="待检" disabled>待检</button>
+              </template>
+            </template>
+            <button type="button" class="capture-btn capture-passcode" :class="{ 'has-thumb': !!captureThumbs.passcode }"
+              title="通行码" aria-label="通行码" aria-haspopup="dialog" @click="onPasscodeClick">
+              <template v-if="captureThumbs.passcode">
+                <img :src="captureThumbs.passcode" alt="通行码二维码" class="capture-thumb" />
+                <span class="capture-passcode-caption">通行码<span v-if="passcode?.valid"> · {{ passcode.vehicleDisplayId }}</span></span>
+              </template>
+              <span v-else>通行码</span>
             </button>
           </div>
         </div>
@@ -3679,15 +3699,6 @@ const anyDialogOpen = computed(
             <span class="panel-title">绿通信息</span>
             <div class="passcode-scan-wrap">
               <PasscodeScannerReceiver :key="scannerEpoch" :enabled="!anyDialogOpen" @decoded="applyPasscode" />
-              <button
-                type="button"
-                class="header-icon-btn"
-                title="通行码"
-                aria-label="摄像头扫描通行码"
-                @click.stop="onPasscodeScan"
-              >
-                <img src="/assets/img/ze-scan.png" alt="" />
-              </button>
             </div>
           </div>
 
@@ -3796,6 +3807,8 @@ const anyDialogOpen = computed(
       </section>
     </div>
 
+    <PasscodeInfoDialog v-if="showPasscodeInfo && passcode?.valid" :info="passcode" :image="captureThumbs.passcode || ''"
+      @close="showPasscodeInfo = false" @scan="onPasscodeScan" />
     <PasscodeScanDialog
       v-if="showPasscodeScan"
       initial-source="camera"
@@ -4106,8 +4119,7 @@ const anyDialogOpen = computed(
 }
 
 .panel-header-capture {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  justify-content: space-between;
 }
 
 .capture-heading,
@@ -4405,14 +4417,15 @@ const anyDialogOpen = computed(
 
 .capture-grid {
   display: grid;
-  grid-template-columns: repeat(3, 200px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 9px;
   padding: 12px 9px;
   justify-content: center;
 }
 
 .capture-btn {
-  width: 200px;
+  width: 100%;
+  min-width: 0;
   height: 110px;
   border: 2px dashed #999;
   border-radius: 0;
@@ -4428,6 +4441,8 @@ const anyDialogOpen = computed(
   justify-content: center;
 
   &:hover { color: #666; border-color: #666; }
+  &:focus-visible { outline: 2px solid #168270; outline-offset: 2px; }
+  &:disabled { cursor: default; opacity: .5; }
 
   &.has-thumb {
     border-style: solid;
@@ -4441,6 +4456,24 @@ const anyDialogOpen = computed(
   object-fit: contain;
   display: block;
   background: #1a1a1a;
+}
+
+.capture-passcode {
+  flex-direction: column;
+  background: #fff;
+  .capture-thumb { flex: 1; min-height: 0; height: 0; padding: 4px; background: #fff; }
+}
+.capture-passcode-caption {
+  flex-shrink: 0;
+  width: 100%;
+  padding: 3px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: #eef5f1;
+  color: #3b6d5b;
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .capture-btn.multi-thumbs-btn {
