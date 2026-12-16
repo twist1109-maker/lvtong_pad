@@ -5,6 +5,7 @@ import { useWsStore } from '@/stores/useWsStore'
 import { request } from '@/api/request'
 import { InspectionSessionSync, materializeDraftImages, type Draft, type SessionSnapshot } from '@/services/inspectionSessionSync'
 import { completedAiImage } from '@/services/inspectionAiInputs'
+import { loadRateStrategy, type LoadRateStrategy } from '@/services/loadRateStrategy'
 import { createInspectionDraftOutbox } from '@/services/inspectionDraftOutbox'
 import { setInspectionSessionId, getInspectionSessionId, getInspectionClientId } from '@/services/inspectionSessionContext'
 import { getCurrentUserApi } from '@/api/auth'
@@ -612,7 +613,7 @@ const emptyAiMarks = (): Record<AiField, string> => ({ plate: '', truckType: '',
 const aiMarks = ref(emptyAiMarks())
 type ManualAiField = 'plate' | 'truckType' | 'containerType' | 'loadRate'
 const manualFields = ref<Partial<Record<ManualAiField, boolean>>>({})
-type AiContext = { source: string; plateSource?: string; stitchedSource?: string; inputSource?: string; hangSource?: string; inputHangSource?: string; ocrSource?: string; hangOcrSource?: string; container?: string; wheelCount?: number; baseRevision?: number; ocrDone?: boolean }
+type AiContext = { source: string; plateSource?: string; stitchedSource?: string; inputSource?: string; hangSource?: string; inputHangSource?: string; ocrSource?: string; hangOcrSource?: string; container?: string; strategy?: LoadRateStrategy; wheelCount?: number; baseRevision?: number; ocrDone?: boolean }
 const aiContext = ref<Record<string, AiContext>>({})
 let applyingAiField = false
 let aiResultsPaused = false
@@ -621,7 +622,8 @@ function hasAiMark(field: AiField, value: string) {
   if ((field === 'truckType' || field === 'containerType') && aiContext.value.truck?.source !== aiTruckImage.value) return false
   if (field === 'plate' && (aiContext.value.license?.plateSource ?? aiContext.value.license?.source) !== licensePaths.value.license) return false
   if (field === 'weightRange' && value !== weightRangeHint.value) return false
-  if (field === 'loadRate' && (aiContext.value.load?.source !== aiLoadRateSource.value || aiContext.value.load?.container !== form.value.containerType)) return false
+  if (field === 'loadRate' && (aiContext.value.load?.source !== aiLoadRateSource.value
+    || (aiContext.value.load.strategy ?? loadRateStrategy(aiContext.value.load.container || '', containerTypeOptions.value)) !== aiLoadRateStrategy.value)) return false
   return !!value && aiMarks.value[field] === value
 }
 function canFillAi(field: ManualAiField) {
@@ -675,7 +677,7 @@ function onAgriculturalConfirm(items: { productCode: string; varietyName: string
   aiMarks.value.goods = items.length && items.every(item => goodsRecommendations.value.some(g => g.code === item.productCode)) ? form.value.goodsProductCode : ''
 }
 
-/** 满载率使用已完成的透视图和本轮货箱识别结果；货品推荐仍使用其原有图片入口。 */
+/** 已完成透视图到位即可计算；类型未知先用普通货车策略，策略改变时重算。 */
 const aiLoadRateImage = computed(() => xrayImageUrls.value.mosaic || xrayImageUrls.value['200'])
 const aiTruckImage = computed(() => intakeSession.value
   ? completedAiImage(intakeSession.value, 'body:1', bodyImageUrls.value.body)
@@ -683,13 +685,11 @@ const aiTruckImage = computed(() => intakeSession.value
 const aiLoadRateSource = computed(() => intakeSession.value
   ? completedAiImage(intakeSession.value, xrayImageUrls.value.mosaic ? 'transparent:3' : 'transparent:1', aiLoadRateImage.value)
   : appConfig.useMock ? aiLoadRateImage.value : '')
-const aiLoadInputsReady = computed(() => !!form.value.containerType && (!!manualFields.value.containerType
-  || (!!aiTruckImage.value && aiContext.value.truck?.source === aiTruckImage.value
-    && aiMarks.value.containerType === form.value.containerType)))
+const aiLoadRateStrategy = computed(() => loadRateStrategy(form.value.containerType, containerTypeOptions.value))
 const aiLoadRateBusy = ref(false)
 const aiLoadRateStatus = ref('')
 const aiLoadRateError = ref(false)
-const aiLoadRateHint = computed(() => aiLoadRateStatus.value || (aiLoadRateSource.value && !aiLoadInputsReady.value ? '等待车型/货箱识别结果' : ''))
+const aiLoadRateHint = computed(() => aiLoadRateStatus.value)
 let aiLoadRateSeq = 0
 let aiLoadRateLastKey = ''
 let aiLoadRateTimer: ReturnType<typeof setTimeout> | null = null
@@ -706,15 +706,15 @@ function stopAiLoadRate() {
   aiLoadRateError.value = false
 }
 
-async function runAiLoadRateSilent(mosaic: string, containerCode: string, containerName: string) {
-  if (!canFillAi('loadRate') || !mosaic || !containerCode || !aiLoadInputsReady.value) return
-  const key = `${mosaic}||${containerCode}`
+async function runAiLoadRateSilent(mosaic: string, strategy: LoadRateStrategy) {
+  if (!canFillAi('loadRate') || !mosaic) return
+  const key = `${mosaic}||${strategy}`
   aiLoadRateLastKey = key
   const seq = ++aiLoadRateSeq
   const sessionId = getInspectionSessionId()
   let loadBaseRevision = sharedSession.snapshot?.revision ?? 0
   const current = () => seq === aiLoadRateSeq && !aiResultsPaused && sessionId === getInspectionSessionId()
-    && mosaic === aiLoadRateSource.value && containerCode === form.value.containerType && canFillAi('loadRate') && aiLoadInputsReady.value
+    && mosaic === aiLoadRateSource.value && strategy === aiLoadRateStrategy.value && canFillAi('loadRate')
   const controller = new AbortController()
   aiLoadRateController?.abort()
   aiLoadRateController = controller
@@ -723,9 +723,7 @@ async function runAiLoadRateSilent(mosaic: string, containerCode: string, contai
   aiLoadRateStatus.value = 'AI计算中…'
   aiLoadRateError.value = false
   try {
-    // 先确认货箱AI结果已进入共享草稿，避免极速返回的装载率与货箱同批上传而被来源校验拒绝。
-    if (!appConfig.useMock) await sharedSession.flushRequired()
-    if (!current()) return
+    // 不等待货箱识别或同步队列；服务端按同批有效字段和当前策略校验结果。
     loadBaseRevision = sharedSession.snapshot?.revision ?? 0
     const imgRes = await fetchAiImage(mosaic, controller.signal)
     if (!imgRes.ok) throw new Error(`读取拼接图失败: HTTP ${imgRes.status}`)
@@ -733,8 +731,7 @@ async function runAiLoadRateSilent(mosaic: string, containerCode: string, contai
     if (!current()) return
     const fd = new FormData()
     fd.append('image', new File([blob], 'mosaic.jpg', { type: blob.type || 'image/jpeg' }))
-    fd.append('container_type_code', containerCode)
-    if (containerName) fd.append('container_type_name', containerName)
+    fd.append('container_type_name', strategy === 'scheme1_box' ? '厢式货车' : '普通货车')
 
     const token =
       localStorage.getItem('lvtong_token') || sessionStorage.getItem('lvtong_token')
@@ -760,7 +757,7 @@ async function runAiLoadRateSilent(mosaic: string, containerCode: string, contai
     }
     const rate = json.data.load_rate_pct
     if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0 || rate > 100) throw new Error('AI装载率结果无效')
-    aiContext.value.load = { source: mosaic, container: containerCode, baseRevision: loadBaseRevision }
+    aiContext.value.load = { source: mosaic, container: form.value.containerType, strategy, baseRevision: loadBaseRevision }
     setAiField('loadRate', String(rate))
     aiLoadRateStatus.value = ''
     console.info(
@@ -779,9 +776,9 @@ async function runAiLoadRateSilent(mosaic: string, containerCode: string, contai
 }
 
 function scheduleAiLoadRate(force = false) {
-  if (aiResultsPaused || !canFillAi('loadRate') || !aiLoadRateSource.value || !aiLoadInputsReady.value) return
+  if (aiResultsPaused || !canFillAi('loadRate') || !aiLoadRateSource.value) return
   if (!force && hasAiMark('loadRate', form.value.loadRate)) return
-  if (aiLoadRateBusy.value && aiLoadRateLastKey === `${aiLoadRateSource.value}||${form.value.containerType}`) return
+  if (aiLoadRateBusy.value && aiLoadRateLastKey === `${aiLoadRateSource.value}||${aiLoadRateStrategy.value}`) return
   aiLoadRateBusy.value = true
   aiLoadRateStatus.value = 'AI计算中…'
   aiLoadRateError.value = false
@@ -789,27 +786,26 @@ function scheduleAiLoadRate(force = false) {
   aiLoadRateTimer = setTimeout(() => {
     aiLoadRateTimer = null
     const mosaic = aiLoadRateSource.value
-    const code = form.value.containerType
-    if (!mosaic || !code || !canFillAi('loadRate') || !aiLoadInputsReady.value) { aiLoadRateBusy.value = false; return }
-    const container = containerTypeOptions.value.find((t) => t.type_code === code)
-    const name = container?.type_name || ''
+    const strategy = aiLoadRateStrategy.value
+    if (!mosaic || !canFillAi('loadRate')) { aiLoadRateBusy.value = false; return }
     if (!force && hasAiMark('loadRate', form.value.loadRate)) { aiLoadRateBusy.value = false; aiLoadRateStatus.value = ''; return }
-    void runAiLoadRateSilent(mosaic, code, name)
+    void runAiLoadRateSilent(mosaic, strategy)
   }, 0)
 }
 
 watch(
-  [() => aiLoadRateSource.value, () => form.value.containerType, () => aiLoadInputsReady.value],
-  ([mosaic, code]) => {
+  [() => aiLoadRateSource.value, () => aiLoadRateStrategy.value],
+  ([mosaic, strategy], previous) => {
     // 保留旧AI值的归属，供新结果更新；显示标记由图片来源和货箱类型判断。
     stopAiLoadRate()
     aiLoadRateStatus.value = ''
     aiLoadRateError.value = false
-    if (!mosaic || !code) {
+    if (!mosaic) {
       aiLoadRateLastKey = ''
       return
     }
-    scheduleAiLoadRate()
+    const changedStrategy = !!previous?.[0] && mosaic === previous[0] && strategy !== previous[1]
+    scheduleAiLoadRate(changedStrategy)
   },
 )
 

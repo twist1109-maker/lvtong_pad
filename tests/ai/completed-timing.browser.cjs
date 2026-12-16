@@ -62,29 +62,30 @@ const root = path.resolve(__dirname, '../..');
    await page.waitForTimeout(80);
   }
   assert.equal(calls.length,0);
-  // X-ray finishes before the body image: wait for AI container type, no QR scan is needed.
+  // X-ray finishes first: use ordinary strategy immediately, then recompute after box recognition.
   await page.evaluate(()=>{const s=window.aiTest;s.intakeSession={...s.intakeSession,revision:2,lcdPhotos:[{key:'transparent:1',url:s.xrayImageUrls['200']}]}});
-  await page.waitForTimeout(250);assert.equal(calls.length,0);
-  assert.match(await page.locator('.load-rate-hint').innerText(),/等待/);
+  await page.waitForFunction(()=>window.aiTest.form.loadRate==='42');assert.equal(calls.length,1);
+  assert.ok(calls[0].body.includes('普通货车'));
   await page.evaluate(()=>{const s=window.aiTest;s.intakeSession={...s.intakeSession,revision:3,lcdPhotos:[...s.intakeSession.lcdPhotos,{key:'body:1',url:s.bodyImageUrls.body}]}});
   await page.waitForFunction(()=>window.aiTest.form.containerType==='4.1'&&window.aiTest.form.loadRate==='42');
-  assert.equal(calls.filter(c=>c.kind==='truck').length,1);assert.equal(calls.filter(c=>c.kind==='load').length,1);
+  await page.waitForFunction(()=>window.aiTest.aiContext.load?.strategy==='scheme1_box');
+  assert.equal(calls.filter(c=>c.kind==='truck').length,1);assert.equal(calls.filter(c=>c.kind==='load').length,2);
   assert.ok(calls.every(c=>c.session==='one'));
-  assert.ok(calls.find(c=>c.kind==='load').body.includes('厢式货车'));
+  assert.ok(calls.filter(c=>c.kind==='load').at(-1).body.includes('厢式货车'));
   assert.equal(await page.evaluate(()=>window.aiTest.form.truckType),'');
   assert.match(await page.locator('.ai-truck-status').innerText(),/2轴.*待车牌/);
   // Scan after inference: recalculate from existing axles + latest plate; do not rerun image models.
   await page.evaluate(()=>window.aiTest.applyPasscode({valid:true,vehicleDisplayId:'鄂A12345',vehicleColorName:'0'}));
   await page.waitForFunction(()=>window.aiTest.form.truckType==='11');
-  await page.waitForTimeout(200);assert.equal(calls.length,2);
+  await page.waitForTimeout(200);assert.equal(calls.length,3);
   for(let n=0;n<4;n++)await page.evaluate(()=>{const s=window.aiTest;s.intakeSession={...s.intakeSession,revision:s.intakeSession.revision+1}});
-  await page.waitForTimeout(200);assert.equal(calls.length,2);
+  await page.waitForTimeout(200);assert.equal(calls.length,3);
   // A new mosaic supersedes 200kV, but must finish before triggering a new load calculation.
   await page.evaluate(()=>{window.aiTest.xrayImageUrls={...window.aiTest.xrayImageUrls,mosaic:'/fixture/mosaic.png'}});
-  await page.waitForTimeout(200);assert.equal(calls.length,2);
+  await page.waitForTimeout(200);assert.equal(calls.length,3);
   await page.evaluate(()=>{const s=window.aiTest;s.intakeSession={...s.intakeSession,lcdPhotos:[...s.intakeSession.lcdPhotos,{key:'transparent:3',url:'/fixture/mosaic.png'}]}});
   await page.waitForFunction(()=>window.aiTest.aiContext.load?.source==='/fixture/mosaic.png');
-  assert.equal(calls.filter(c=>c.kind==='load').length,2);
+  assert.equal(calls.filter(c=>c.kind==='load').length,3);
   // In-flight inference must preserve explicit manual choices.
   holdTruck=true;
   await page.evaluate(()=>{window.newSession('two');const s=window.aiTest;s.bodyImageUrls={body:'/fixture/body-manual.png',top:'',side:''};s.xrayImageUrls={'200':'/fixture/xray-manual.png','160':'',mosaic:''};s.intakeSession={...s.intakeSession,lcdPhotos:[{key:'body:1',url:s.bodyImageUrls.body},{key:'transparent:1',url:s.xrayImageUrls['200']}]}});
@@ -112,6 +113,6 @@ const root = path.resolve(__dirname, '../..');
   await page.evaluate(()=>{const s=window.aiTest;s.bodyImageUrls={body:'/fixture/early-body.png',top:'',side:''};s.xrayImageUrls={'200':'/fixture/early-xray.png','160':'',mosaic:''};s.intakeSession={...s.intakeSession,lcdPhotos:[{key:'body:1',url:s.bodyImageUrls.body},{key:'transparent:1',url:s.xrayImageUrls['200']}]}});
   await page.waitForFunction(()=>window.aiTest.form.truckType==='11'&&window.aiTest.form.containerType==='4.1'&&window.aiTest.form.loadRate==='42');
   assert.deepEqual(errors,[]);assert.deepEqual(forbidden,[]);
-  console.log(JSON.stringify({progressiveFramesDoNotInfer:true,xrayFirstWaitsForContainer:true,truckAndLoadBeforeQr:true,plateRechecksWithoutAnotherInference:true,manualEditsPreserved:true,historyDoesNotBlockCurrentAi:true,lateSessionResponseDiscarded:true,errors}));
+  console.log(JSON.stringify({progressiveFramesDoNotInfer:true,xrayFirstUsesOrdinaryStrategy:true,truckAndLoadBeforeQr:true,plateRechecksWithoutAnotherInference:true,manualEditsPreserved:true,historyDoesNotBlockCurrentAi:true,lateSessionResponseDiscarded:true,errors}));
  } finally {if(releaseTruck)releaseTruck();if(browser)await browser.close();await server.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
