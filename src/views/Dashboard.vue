@@ -3721,18 +3721,20 @@ const anyDialogOpen = computed(
               <input v-model="form.phone" class="field-input" placeholder="请输入11位手机号" />
               <span class="col-gap" />
               <label class="col-right label-required"><span class="req-star">*</span>货车类型<AiMark v-if="hasAiMark('truckType', form.truckType)" title="根据AI识别车轴数与车牌颜色判定" />：</label>
+              <div class="field-input-wrap">
               <select v-model="form.truckType" class="field-input" @change="manualField('truckType')">
                 <option value="">请选择</option>
                 <option v-for="t in truckTypeOptions" :key="t.type_code" :value="t.type_code">
                   {{ t.type_name }}
                 </option>
               </select>
+                <span v-if="aiTruckRealStatus" class="ai-truck-status" role="status">{{ aiTruckRealStatus }}</span>
+              </div>
             </div>
 
-            <div v-if="aiTruckRealStatus" class="ai-truck-status" role="status">{{ aiTruckRealStatus }}</div>
             <div class="form-row">
               <label class="label-required"><span class="req-star">*</span>货物名称<AiMark v-if="hasAiMark('goods', form.goodsProductCode)" title="所选货物来自AI推荐，已经人工确认" />：</label>
-              <input v-model="form.goods" class="field-input" placeholder="请选择农产品类型" readonly />
+              <input v-model="form.goods" class="field-input" placeholder="请选择农产品类型" :title="form.goods || '请选择农产品类型'" readonly />
               <button class="icon-btn" title="货物类型选择" @click="onSelectProduct">
                 <img src="/assets/img/a_search.png" alt="" />
               </button>
@@ -3756,7 +3758,7 @@ const anyDialogOpen = computed(
               </div>
               <span class="col-gap" />
               <label class="col-right">轮廓尺寸：</label>
-              <input v-model="form.size" class="field-input" placeholder="请输入外轮廓长宽高" readonly />
+              <input v-model="form.size" class="field-input" placeholder="请输入外轮廓长宽高" :title="form.size || '请输入外轮廓长宽高'" readonly />
               <button class="icon-btn" title="轮廓尺寸编辑" @click="onEditCarSize">
                 <img src="/assets/img/a_search.png" alt="" />
               </button>
@@ -3776,8 +3778,6 @@ const anyDialogOpen = computed(
                   placeholder="出口称重（kg）"
                   title="出口称重需为整数（kg）"
                 />
-                <span v-if="weightInputError" class="field-err-text">{{ weightInputError }}</span>
-                <span v-if="weightRangeDisplay" class="weight-hint"><AiMark text="AI参考" title="根据OCR重量字段计算的参考范围，并非实际称重" /> {{ weightRangeDisplay }} kg</span>
               </div>
               <span class="col-gap" />
               <label class="col-right">查验次数：</label>
@@ -3790,6 +3790,10 @@ const anyDialogOpen = computed(
               >
                 {{ form.historyCount }}
               </button>
+              <div v-if="weightInputError || weightRangeDisplay" class="weight-messages">
+                <span v-if="weightInputError" class="field-err-text">{{ weightInputError }}</span>
+                <span v-if="weightRangeDisplay" class="weight-hint"><AiMark text="AI参考" title="根据OCR重量字段计算的参考范围，并非实际称重" /> {{ weightRangeDisplay }} kg</span>
+              </div>
             </div>
           </div>
 
@@ -4581,21 +4585,26 @@ const anyDialogOpen = computed(
 
 .form-body {
   flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
-  padding: 0 20px;
+  scrollbar-gutter: stable;
+  padding: 0 20px 4px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 6px;
 }
 
 .form-row {
   display: grid;
-  grid-template-columns: 100px 200px 24px 100px 200px 24px;
-  align-items: center;
-  gap: 4px 8px;
-  font-size: 13px;
+  grid-template-columns: 128px minmax(0, 1fr) 28px 128px minmax(0, 1fr) 28px;
+  flex-shrink: 0;
+  align-items: start;
+  gap: 2px 8px;
+  font-size: 15px;
 
-  label { color: #444; text-align: right; white-space: nowrap; }
+  label { display: flex; align-items: center; justify-content: flex-end; min-width: 0; height: 34px; color: #444; white-space: nowrap; }
+  > .icon-btn { height: 34px; }
   .col-right { grid-column: 4; }
   .col-gap { grid-column: 3; }
 
@@ -4613,11 +4622,13 @@ const anyDialogOpen = computed(
 
 .field-input {
   width: 100%;
-  height: 30px;
+  min-width: 0;
+  height: 34px;
   border: none;
   border-bottom: 2px solid #e5e7eb;
-  padding: 2px 8px;
-  font-size: 14px;
+  padding: 5px 8px;
+  font-size: 16px;
+  line-height: 22px;
   background: transparent;
   outline: none;
   &:focus { border-bottom-color: $accept-green; background: #f0fdf4; }
@@ -4641,33 +4652,53 @@ const anyDialogOpen = computed(
 
 .field-err-text {
   font-size: 12px;
-  line-height: 1.3;
+  line-height: 16px;
+  overflow-wrap: anywhere;
   color: #dc2626;
 }
 
 .weight-in-range { color: #15803d; }
 .weight-out-of-range { color: #dc2626; }
 
-.ai-truck-status { color: #5f9182; font-size: 12px; text-align: right; padding: 0 8px 4px; }
+.ai-truck-status { color: #5f9182; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .load-rate-hint {
   color: #64748b;
   font-size: 12px;
   line-height: 1.3;
+  overflow-wrap: anywhere;
   button { margin-left: 4px; border: 0; padding: 0; background: transparent; color: #218454; cursor: pointer; font: inherit; }
 }
 
+.weight-messages {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
 .weight-hint {
-  margin-left: 2px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
   color: #64748b;
   font-weight: 500;
   font-size: 12px;
-  white-space: nowrap;
+  line-height: 16px;
+  :deep(.ai-mark) { margin-left: 0; }
 }
 
 .field-value {
-  font-size: 14px;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 34px;
+  border-bottom: 2px solid transparent;
+  font-size: 16px;
+  line-height: 22px;
   color: $text-gray;
-  padding: 2px 8px;
+  padding: 5px 8px;
+  white-space: nowrap;
 }
 
 .field-link {
@@ -4677,7 +4708,7 @@ const anyDialogOpen = computed(
   color: #1565c0;
   text-decoration: underline;
   text-underline-offset: 2px;
-  font: inherit;
+  font-family: inherit;
   text-align: left;
   &:disabled {
     cursor: default;
@@ -4703,7 +4734,7 @@ const anyDialogOpen = computed(
   display: grid;
   grid-template-columns: 1fr 1fr 1fr 1fr 1fr 1fr;
   gap: 8px;
-  padding: 12px 20px 16px;
+  padding: 6px 20px 8px;
   flex-shrink: 0;
 }
 
@@ -4711,12 +4742,12 @@ const anyDialogOpen = computed(
   grid-column: 2;
   justify-self: start;
   min-width: 100px;
-  height: 32px;
+  height: 36px;
   border: none;
   border-radius: 4px;
   background: $reject-red;
   color: #ddd;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: bold;
   cursor: pointer;
 }
@@ -4725,12 +4756,12 @@ const anyDialogOpen = computed(
   grid-column: 5;
   justify-self: end;
   min-width: 100px;
-  height: 32px;
+  height: 36px;
   border: none;
   border-radius: 4px;
   background: $accept-green;
   color: #ddd;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: bold;
   cursor: pointer;
   &:hover:not(:disabled) { background: #047857; }

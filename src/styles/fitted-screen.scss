@@ -24,11 +24,10 @@ html .screen-scaler-stage {
 
   /* 在设计尺寸内保持表单两组字段并排、采集入口完整展示。 */
   .panel-form .form-row {
-    grid-template-columns: 94px minmax(0, 1fr) 24px 94px minmax(0, 1fr) 24px;
+    grid-template-columns: 128px minmax(0, 1fr) 28px 128px minmax(0, 1fr) 28px;
     min-width: 0;
   }
   .panel-form :is(.field-input, .field-value, .field-input-wrap) { min-width: 0; }
-  .panel-form .form-body { overflow: visible; }
   .capture-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .capture-btn { width: 100%; }
   .app-header .title { min-width: 0; }
