@@ -189,8 +189,8 @@ const tools = computed(() => {
 .app-header {
   display: flex;
   align-items: center;
-  height: 72px;
-  padding: 0 16px;
+  height: 60px;
+  padding: 0 18px;
   background: #fff;
   border-bottom: 2px solid #5fbb9e;
   flex-shrink: 0;
@@ -198,13 +198,15 @@ const tools = computed(() => {
 }
 
 .logo {
-  height: 48px;
-  width: auto;
+  height: 36px;
+  width: 36px;
+  flex: 0 0 auto;
   object-fit: contain;
 }
 
 .title {
-  font-size: 20px;
+  font-size: 36px;
+  line-height: 36px;
   font-weight: bold;
   color: #1a1a1a;
   white-space: nowrap;
@@ -214,7 +216,7 @@ const tools = computed(() => {
 
 .header-center {
   flex: 1 1 auto;
-  min-width: 260px;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -223,13 +225,14 @@ const tools = computed(() => {
 .toolbar-frame {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 20px;
   flex-shrink: 0;
 }
 
 .tool-btn {
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
   padding: 2px;
   border: none;
   background: transparent;
@@ -237,7 +240,7 @@ const tools = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 4px;
+  border-radius: 6px;
 
   img {
     width: 28px;
@@ -247,7 +250,13 @@ const tools = computed(() => {
   &:hover {
     background: #f0f0f0;
   }
+  &:focus-visible {
+    outline: 2px solid #326c5b;
+    outline-offset: 2px;
+  }
 }
+
+.stop-btn { margin-right: 8px; }
 
 .stop-btn img {
   width: 32px;
@@ -260,7 +269,7 @@ const tools = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 48px;
+  min-height: 40px;
   padding: 0 12px;
   margin-left: 4px;
   cursor: pointer;

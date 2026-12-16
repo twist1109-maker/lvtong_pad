@@ -223,14 +223,14 @@ async function loadDicts() {
   }
 }
 
-// ---- 透视参数 — 对齐 color_demo：灰场/亮场三档 + 渲染伪彩 ----
-/** 灰场：高 3.00 / 中 2.00 / 低 1.00 */
+// ---- 透视参数 — 对齐 color_demo：灰度/亮度三档 + 渲染伪彩 ----
+/** 灰度：高 3.00 / 中 2.00 / 低 1.00 */
 const GAMMA_LEVELS = [
   { key: 'high', label: '高', value: 3.0 },
   { key: 'mid', label: '中', value: 2.0 },
   { key: 'low', label: '低', value: 1.0 },
 ] as const
-/** 亮场：高 64 / 中 128 / 低 255 */
+/** 亮度：高 64 / 中 128 / 低 255 */
 const WHITE_LEVELS = [
   { key: 'high', label: '高', value: 64 },
   { key: 'mid', label: '中', value: 128 },
@@ -3447,13 +3447,13 @@ const anyDialogOpen = computed(
           />
         </div>
 
-        <!-- 透视影像 — 灰场/亮场三档 + 渲染伪彩（对齐 color_demo） -->
+        <!-- 透视影像 — 灰度/亮度三档 + 渲染伪彩（对齐 color_demo） -->
         <div class="panel-card panel-stretch">
           <div class="panel-header panel-header-xray">
             <img src="/assets/img/a_xray.png" class="panel-icon" alt="" />
             <span class="panel-title">透视影像</span>
             <span class="xray-meta">{{ xrayViewLabel }}：</span>
-            <span class="xray-label">灰场</span>
+            <span class="xray-label">灰度</span>
             <div class="xray-dropdown" :class="{ open: xrayOpenMenu === 'gamma' }">
               <button type="button" class="xray-dropdown-trigger" @click.stop="toggleXrayMenu('gamma')">
                 <span>{{ gammaLabel }}</span>
@@ -3470,7 +3470,7 @@ const anyDialogOpen = computed(
                 </li>
               </ul>
             </div>
-            <span class="xray-label">亮场</span>
+            <span class="xray-label">亮度</span>
             <div class="xray-dropdown" :class="{ open: xrayOpenMenu === 'white' }">
               <button type="button" class="xray-dropdown-trigger" @click.stop="toggleXrayMenu('white')">
                 <span>{{ whiteLabel }}</span>
@@ -4094,6 +4094,7 @@ const anyDialogOpen = computed(
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 44px;
   padding: 8px 12px 8px 40px;
   flex-shrink: 0;
 }
@@ -4122,13 +4123,21 @@ const anyDialogOpen = computed(
 }
 
 .panel-icon {
-  width: 24px;
-  height: 24px;
+  display: block;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
   object-fit: contain;
 }
 
 .panel-title {
-  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  font-size: 22px;
+  line-height: 28px;
+  white-space: nowrap;
+  flex-shrink: 0;
   font-weight: bold;
   color: $text-dark;
 }
@@ -4209,7 +4218,7 @@ const anyDialogOpen = computed(
   color: $text-gray;
 }
 
-/* 灰场 / 亮场：高中低下拉（对齐 color_demo，样式贴合现有 header） */
+/* 灰度 / 亮度：高中低下拉（对齐 color_demo，样式贴合现有 header） */
 .xray-dropdown {
   position: relative;
   flex-shrink: 0;
