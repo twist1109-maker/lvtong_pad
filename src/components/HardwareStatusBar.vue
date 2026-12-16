@@ -65,7 +65,7 @@ const fillLightIcon = computed(() =>
 
 <template>
   <div class="hardware-bar">
-    <div class="section xray-section">
+    <div class="section xray-section" role="group" aria-label="上光机参数">
       <img :src="img200" class="xray-stack-icon" alt="X光200" />
       <span class="stat">
         <img src="/assets/img/a_v.png" class="stat-icon" alt="" />
@@ -82,14 +82,13 @@ const fillLightIcon = computed(() =>
     </div>
 
     <div class="section center-section">
-      <span class="mini-label">DM温度</span>
-      <button type="button" class="icon-btn" title="DM温度监测" @click="emit('dmTempClick')">
+      <button type="button" class="icon-btn" title="DM温度监测" aria-label="DM温度监测" @click="emit('dmTempClick')">
         <img src="/assets/img/tempature_green.png" class="mini-icon" alt="" />
       </button>
-      <span class="mini-label">对讲</span>
       <button
         type="button"
         class="icon-btn"
+        aria-label="对讲"
         :title="talkDisabled ? '请在预约窗口中进行对讲' : '实时可视对讲'"
         :disabled="talkDisabled"
         @click="emit('talkClick')"
@@ -100,26 +99,27 @@ const fillLightIcon = computed(() =>
           alt=""
         />
       </button>
-      <span class="mini-label">信号灯</span>
-      <img :src="redIcon" class="plc-icon" :class="{ on: signalLights.red }" title="红灯" alt="" />
-      <img
-        :src="yellowIcon"
-        class="plc-icon"
-        :class="{ on: signalLights.yellow }"
-        title="黄灯"
-        alt=""
-      />
-      <img
-        :src="greenIcon"
-        class="plc-icon"
-        :class="{ on: signalLights.green }"
-        title="绿灯"
-        alt=""
-      />
-      <img :src="fillLightIcon" class="plc-icon" title="补光灯" alt="" />
+      <div class="signal-lights" role="group" aria-label="信号灯状态">
+        <img :src="redIcon" class="plc-icon" :class="{ on: signalLights.red }" title="红灯" :alt="signalLights.red ? '红灯亮' : '红灯灭'" />
+        <img
+          :src="yellowIcon"
+          class="plc-icon"
+          :class="{ on: signalLights.yellow }"
+          title="黄灯"
+          :alt="signalLights.yellow ? '黄灯亮' : '黄灯灭'"
+        />
+        <img
+          :src="greenIcon"
+          class="plc-icon"
+          :class="{ on: signalLights.green }"
+          title="绿灯"
+          :alt="signalLights.green ? '绿灯亮' : '绿灯灭'"
+        />
+      </div>
+      <img :src="fillLightIcon" class="plc-icon" title="补光灯" :alt="signalLights.fillLight ? '补光灯亮' : '补光灯灭'" />
     </div>
 
-    <div class="section xray-section">
+    <div class="section xray-section" role="group" aria-label="下光机参数">
       <img :src="img160" class="xray-stack-icon" alt="X光160" />
       <span class="stat">
         <img src="/assets/img/a_v.png" class="stat-icon" alt="" />
@@ -139,12 +139,14 @@ const fillLightIcon = computed(() =>
 
 <style scoped lang="scss">
 .hardware-bar {
-  display: flex;
+  --xray-section-width: 332px;
+  display: grid;
+  grid-template-columns: var(--xray-section-width) minmax(0, 1fr) var(--xray-section-width);
+  column-gap: 16px;
   align-items: center;
-  justify-content: space-between;
   width: 100%;
   padding: 4px 12px;
-  min-height: 36px;
+  min-height: 40px;
   border-top: none;
   background: #fff;
   flex: 0 0 auto;
@@ -155,24 +157,24 @@ const fillLightIcon = computed(() =>
 .section {
   display: flex;
   align-items: center;
-  justify-content: space-evenly;
-  gap: 8px;
-  flex: 1;
   min-width: 0;
 }
 
 .center-section {
-  flex: 1.2;
+  justify-content: center;
+  gap: 16px;
 }
 
-.xray-section:first-child {
-  justify-content: flex-start;
-  padding-left: 28px;
+.xray-section {
+  display: grid;
+  grid-template-columns: 36px 76px 88px 84px;
+  column-gap: 16px;
 }
 
-.xray-section:last-child {
-  justify-content: flex-end;
-  padding-right: 4px;
+.signal-lights {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .xray-stack-icon {
@@ -186,11 +188,12 @@ const fillLightIcon = computed(() =>
 .stat {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   font-size: 12px;
   font-weight: bold;
   color: #666;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .stat-icon {
@@ -199,24 +202,27 @@ const fillLightIcon = computed(() =>
   flex-shrink: 0;
 }
 
-.mini-label {
-  font-size: 8px;
-  color: #333;
-  white-space: nowrap;
-}
-
 .icon-btn {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
   padding: 0;
   border: none;
   background: transparent;
   cursor: pointer;
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   line-height: 0;
+  border-radius: 4px;
+  &:hover:enabled { background: #edf7f2; }
+  &:focus-visible { outline: 2px solid #438d77; outline-offset: 2px; }
+  &:disabled { cursor: not-allowed; }
 }
 
 .mini-icon {
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 24px;
   object-fit: contain;
 }
 

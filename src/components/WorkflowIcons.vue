@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { SEGMENT_PIX, START_POS_X, SCENE_WIDTH } from '@/constants/workflowLayout'
 import type { XrayMachinePhase } from '@/utils/plcXrayStatus'
 import { XRAY_PHASE_ICONS } from '@/utils/plcXrayStatus'
 import PromptVoiceButton from '@/components/PromptVoiceButton.vue'
@@ -77,16 +76,13 @@ const items = computed<WorkflowItem[]>(() => [
   { key: 'audit', label: '广播', icon: '/assets/img/a_sh.png' },
 ])
 
-const leadSpacerPct = `${(START_POS_X / SCENE_WIDTH) * 100}%`
-const cellWidthPct = `${(SEGMENT_PIX / SCENE_WIDTH) * 100}%`
 </script>
 
 <template>
   <div class="workflow-icons">
     <div class="workflow-row">
-      <div class="lead-spacer" :style="{ width: leadSpacerPct }" />
       <template v-for="item in items" :key="item.key">
-      <PromptVoiceButton v-if="item.key === 'audit'" :style="{ width: cellWidthPct }" />
+      <PromptVoiceButton v-if="item.key === 'audit'" />
       <button
         v-else
         :disabled="(item.key === 'gate' && gatePending) || (item.key === 'xray' && xrayDisabled)"
@@ -97,7 +93,6 @@ const cellWidthPct = `${(SEGMENT_PIX / SCENE_WIDTH) * 100}%`
         :class="{
           'is-book-pending': item.key === 'book' && bookingPending,
         }"
-        :style="{ width: cellWidthPct }"
         :title="
           item.key === 'book' && bookingActive
             ? '检测进行中，请提交或重置后再预约'
@@ -109,7 +104,7 @@ const cellWidthPct = `${(SEGMENT_PIX / SCENE_WIDTH) * 100}%`
           :src="item.icon"
           :alt="item.label"
           class="wf-icon"
-          :class="{ wide: item.wide, blink: item.key === 'book' && bookingPending }"
+          :class="{ wide: item.wide, 'is-gate': item.key === 'gate', blink: item.key === 'book' && bookingPending }"
         />
         <span
           class="wf-label"
@@ -138,16 +133,19 @@ const cellWidthPct = `${(SEGMENT_PIX / SCENE_WIDTH) * 100}%`
 }
 
 .workflow-row {
-  display: flex;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
   width: 100%;
+  padding: 0 12px;
 }
 
-.lead-spacer {
-  flex-shrink: 0;
-}
+.workflow-row :deep(.prompt-trigger span) { line-height: 20px; }
+.workflow-row :deep(.prompt-trigger:focus-visible) { outline: 2px solid #438d77; outline-offset: 3px; border-radius: 6px; }
 
 .wf-btn {
+  width: 100%;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -162,6 +160,7 @@ const cellWidthPct = `${(SEGMENT_PIX / SCENE_WIDTH) * 100}%`
   &:hover {
     opacity: 0.9;
   }
+  &:focus-visible { outline: 2px solid #438d77; outline-offset: 3px; border-radius: 6px; }
 
   &:disabled {
     opacity: 1;
@@ -179,6 +178,8 @@ const cellWidthPct = `${(SEGMENT_PIX / SCENE_WIDTH) * 100}%`
     width: 104px;
     height: 52px;
   }
+  /* 图内栏杆立柱偏左，将立柱对准按钮及文字中心。 */
+  &.is-gate { transform: translateX(17px); }
 
   &.blink {
     animation: book-blink 1s ease-in-out infinite;
@@ -187,14 +188,10 @@ const cellWidthPct = `${(SEGMENT_PIX / SCENE_WIDTH) * 100}%`
 
 .wf-label {
   font-size: 14px;
+  line-height: 20px;
   font-weight: bold;
   color: #333;
   white-space: nowrap;
-
-  /* 闸机图片右侧预留横杆画布，文字应对准左侧立柱的视觉中心。 */
-  &.is-gate {
-    transform: translateX(-17px);
-  }
 
   &.active {
     color: #059669;
