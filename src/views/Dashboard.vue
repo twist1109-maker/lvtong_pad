@@ -3547,33 +3547,13 @@ const anyDialogOpen = computed(
           <div class="panel-header">
             <img src="/assets/img/live_video.png" class="panel-icon" alt="" />
             <span class="panel-title">实时视频</span>
-<button
+            <button
               type="button"
               class="header-icon-btn"
               title="重新连接实时视频"
               @click="reconnectLiveVideo"
             >
               <span class="reconnect-label">↻</span>
-            </button>
-            <button
-              type="button"
-              class="header-icon-btn"
-              :class="{ disabled: !liveCropPreviewUrl }"
-              :title="liveCropPreviewUrl ? '追加到货物照' : '当前无裁切预览'"
-              :disabled="!liveCropPreviewUrl"
-              @click="onConfirmCropToGoods"
-            >
-              <img src="/assets/img/good_save.png" alt="" />
-            </button>
-            <button
-              type="button"
-              class="header-icon-btn"
-              :class="{ disabled: !liveCropPreviewUrl }"
-              :title="liveCropPreviewUrl ? '删除框图' : '当前无框图'"
-              :disabled="!liveCropPreviewUrl"
-              @click="onDeleteCropBoxes"
-            >
-              <img src="/assets/img/s_close.png" alt="" />
             </button>
           </div>
           <div class="video-area">
@@ -3592,6 +3572,26 @@ const anyDialogOpen = computed(
               class="video-crop-preview"
               alt="框图预览"
             />
+            <template v-if="liveCropPreviewUrl">
+              <button
+                type="button"
+                class="video-crop-action video-crop-cancel"
+                aria-label="取消截图"
+                title="删除框图"
+                @click="onDeleteCropBoxes"
+              >
+                <img src="/assets/img/s_close.png" alt="" />
+              </button>
+              <button
+                type="button"
+                class="video-crop-action video-crop-confirm"
+                aria-label="确认截图并追加到货物照"
+                title="追加到货物照"
+                @click="onConfirmCropToGoods"
+              >
+                <img src="/assets/img/good_save.png" alt="" />
+              </button>
+            </template>
             <div
               v-if="!liveCropPreviewUrl && liveVideoStatus !== 'playing'"
               class="video-status"
@@ -4323,7 +4323,7 @@ const anyDialogOpen = computed(
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: fill;
   background: #1a1a1a;
   z-index: 1;
 
@@ -4345,11 +4345,35 @@ const anyDialogOpen = computed(
   inset: 0;
   width: 100%;
   height: 100%;
+  padding: 12px 12px 68px;
   object-fit: contain;
   object-position: center;
   z-index: 3;
   pointer-events: none;
 }
+
+.video-crop-action {
+  position: absolute;
+  bottom: 12px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 8px;
+  border: 1px solid #a8c7bb;
+  border-radius: 8px;
+  background: #fffffff2;
+  box-shadow: 0 2px 8px #0003;
+  cursor: pointer;
+  img { display: block; width: 26px; height: 26px; object-fit: contain; }
+  &:hover { background: #e5f3ec; }
+  &:focus-visible { outline: 3px solid #5fbb9e; outline-offset: 3px; }
+}
+.video-crop-cancel { left: 12px; border-color: #e5bdb8; }
+.video-crop-cancel:hover { background: #fff0ee; }
+.video-crop-confirm { right: 12px; }
 
 .video-status {
   position: relative;
