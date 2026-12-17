@@ -4591,10 +4591,19 @@ const anyDialogOpen = computed(
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 0 20px 4px;
+  padding: 0 0 4px 9px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* 右侧滚动条槽与采集网格的 9px 内边距一致，字段列始终对齐图片。 */
+.form-body::-webkit-scrollbar { width: 9px; }
+.form-body::-webkit-scrollbar-thumb {
+  background: #cbd5d1;
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background-clip: padding-box;
 }
 
 .form-row {
@@ -4602,10 +4611,10 @@ const anyDialogOpen = computed(
   grid-template-columns: 128px minmax(0, 1fr) 28px 128px minmax(0, 1fr) 28px;
   flex-shrink: 0;
   align-items: start;
-  gap: 2px 8px;
+  gap: 2px 9px;
   font-size: 15px;
 
-  label { display: flex; align-items: center; justify-content: flex-end; min-width: 0; height: 34px; color: #444; white-space: nowrap; }
+  label { display: flex; align-items: center; justify-content: flex-start; min-width: 0; height: 34px; color: #444; white-space: nowrap; }
   > .icon-btn { height: 34px; }
   .col-right { grid-column: 4; }
   .col-gap { grid-column: 3; }
