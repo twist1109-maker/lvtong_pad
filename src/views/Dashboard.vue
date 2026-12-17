@@ -4574,6 +4574,8 @@ const anyDialogOpen = computed(
   color: #888;
 }
 
+.panel-video > .panel-header,
+.panel-header-capture,
 .form-header { padding-left: 20px; }
 
 .passcode-scan-wrap {
