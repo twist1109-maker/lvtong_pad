@@ -12,14 +12,12 @@ const props = defineProps<{
   darkness?: number
   alwaysShowLine?: boolean
   manualScale?: boolean
-  pending?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:linePosition': [value: number]
   loaded: []
   error: []
-  manual: []
 }>()
 
 const dragging = ref(false)
@@ -33,12 +31,12 @@ let layoutFrame = 0
 let layoutGeneration = 0
 
 // 缓存图片的load可能早于ResizeObserver；等图像区域和标定同时就绪再显示红线。
-watch(() => [props.imageUrl, props.manualScale, props.pending, naturalSize.value.width,
+watch(() => [props.imageUrl, props.manualScale, naturalSize.value.width,
   naturalSize.value.height, panelSize.value.width, panelSize.value.height], async () => {
   const generation = ++layoutGeneration
   layoutReady.value = false
   cancelAnimationFrame(layoutFrame)
-  if (props.pending || !panelSize.value.width || !panelSize.value.height ||
+  if (!panelSize.value.width || !panelSize.value.height ||
     (!props.manualScale && (!naturalSize.value.width || !naturalSize.value.height))) return
   await nextTick()
   if (generation !== layoutGeneration) return
@@ -67,7 +65,7 @@ onMounted(() => {
 onUnmounted(() => { observer?.disconnect(); layoutGeneration++; cancelAnimationFrame(layoutFrame) })
 
 const linePercent = computed(() => `${props.linePosition * 100}%`)
-const showLine = computed(() => layoutReady.value && !props.pending && (props.alwaysShowLine || !!props.imageUrl))
+const showLine = computed(() => layoutReady.value && (props.alwaysShowLine || !!props.imageUrl))
 const maskOpacity = computed(() => (props.darkness ?? 0) / 255)
 
 function clampPosition(clientX: number) {
@@ -143,14 +141,9 @@ function onImageError() {
       @load="onImageLoad"
       @error="onImageError"
     />
-    <div v-if="pending" class="radar-placeholder radar-loading" role="status">
-      <span>正在加载雷达图…</span>
-      <button type="button" @click.stop="emit('manual')">使用参考刻度</button>
-    </div>
-    <span v-else-if="manualScale" class="radar-placeholder">无雷达图，可拖动红线估算车头长度</span>
-    <span v-else-if="!imageUrl" class="radar-placeholder">雷达测量来车信息区域</span>
+    <span v-if="!imageUrl && !manualScale" class="radar-placeholder">雷达测量来车信息区域</span>
 
-    <div v-if="manualScale && !pending" class="manual-ruler" aria-label="车头长度参考刻度，单位米">
+    <div v-if="manualScale" class="manual-ruler" aria-label="车头长度参考刻度，单位米">
       <span v-for="meter in MANUAL_SCALE_METERS + 1" :key="meter" class="ruler-tick" :style="{ left: `${(meter - 1) / MANUAL_SCALE_METERS * 100}%` }">
         <span>{{ meter - 1 }}m</span>
       </span>
@@ -228,12 +221,6 @@ function onImageError() {
   height: 100%;
   background: #000;
   pointer-events: none;
-}
-
-.radar-loading {
-  flex-direction: column;
-  gap: 14px;
-  button { pointer-events: auto; border: 1px solid #9abfb2; border-radius: 4px; padding: 7px 14px; background: #f3faf6; color: #357762; font: inherit; cursor: pointer; }
 }
 
 .manual-ruler {

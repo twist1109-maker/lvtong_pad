@@ -24,8 +24,6 @@ const {
   submitting,
   radarImageUrl,
   manualScale,
-  radarPending,
-  useManualRuler,
   setLinePosition,
   onRadarImageLoaded,
   onRadarImageError,
@@ -165,8 +163,6 @@ onBeforeUnmount(() => {
             @update:line-position="setLinePosition"
             :image-url="radarImageUrl"
             :manual-scale="manualScale"
-            :pending="radarPending"
-            @manual="useManualRuler"
             :darkness="0"
             always-show-line
             @loaded="onRadarImageLoaded"
