@@ -4361,7 +4361,6 @@ const anyDialogOpen = computed(
   inset: 0;
   width: 100%;
   height: 100%;
-  padding: 12px 12px 68px;
   object-fit: contain;
   object-position: center;
   z-index: 3;
