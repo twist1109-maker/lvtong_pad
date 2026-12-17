@@ -614,6 +614,7 @@ const form = ref({
   phone: '',
   historyCount: '--',
 })
+const vehicleSizeDisplay = computed(() => form.value.size.replace(/[长宽高]/g, ''))
 
 type AiField = 'plate' | 'truckType' | 'containerType' | 'goods' | 'loadRate' | 'weightRange' | 'license' | 'licenseGc'
 const emptyAiMarks = (): Record<AiField, string> => ({ plate: '', truckType: '', containerType: '', goods: '', loadRate: '', weightRange: '', license: '', licenseGc: '' })
@@ -3748,7 +3749,7 @@ const anyDialogOpen = computed(
             </div>
 
             <div class="form-row">
-              <label>满载率约(%)<AiMark v-if="hasAiMark('loadRate', form.loadRate)" title="根据AI货物掩码计算，请核对" />：</label>
+              <label>满载率：</label>
               <div class="field-input-wrap load-rate-field">
                 <input v-model="form.loadRate" class="field-input" placeholder="请输入满载率，区间0-100" @input="manualField('loadRate')" />
                 <span v-if="aiLoadRateHint && !manualFields.loadRate" class="load-rate-hint" role="status">
@@ -3756,16 +3757,16 @@ const anyDialogOpen = computed(
                   <button v-if="aiLoadRateError && !aiLoadRateBusy" type="button" @click="scheduleAiLoadRate(true)">重试</button>
                 </span>
               </div>
-              <span class="col-gap" />
+              <span class="col-gap field-unit">%</span>
               <label class="col-right">轮廓尺寸：</label>
-              <input v-model="form.size" class="field-input" placeholder="请输入外轮廓长宽高" :title="form.size || '请输入外轮廓长宽高'" readonly />
+              <input :value="vehicleSizeDisplay" class="field-input" placeholder="请输入外轮廓长宽高" :title="vehicleSizeDisplay || '请输入外轮廓长宽高'" readonly />
               <button class="icon-btn" title="轮廓尺寸编辑" @click="onEditCarSize">
                 <img src="/assets/img/a_search.png" alt="" />
               </button>
             </div>
 
             <div class="form-row">
-              <label>出口称重(kg)：</label>
+              <label>出口称重：</label>
               <div class="field-input-wrap">
                 <input
                   v-model="form.weight"
@@ -3775,11 +3776,11 @@ const anyDialogOpen = computed(
                     'weight-in-range': weightRangeStatus === 'in-range',
                     'weight-out-of-range': weightRangeStatus === 'out-of-range',
                   }"
-                  placeholder="出口称重（kg）"
+                  placeholder="请输入出口称重"
                   title="出口称重需为整数（kg）"
                 />
               </div>
-              <span class="col-gap" />
+              <span class="col-gap field-unit">kg</span>
               <label class="col-right">查验次数：</label>
               <button
                 type="button"
@@ -4641,6 +4642,15 @@ const anyDialogOpen = computed(
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+
+.field-unit {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  font-size: 16px;
+  line-height: 22px;
+  color: #444;
 }
 
 .field-input-err {
