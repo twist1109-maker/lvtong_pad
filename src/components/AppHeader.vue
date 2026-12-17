@@ -116,19 +116,22 @@ const tools = computed(() => {
   const aiOnline = props.aiOnline === true
   const devicesOnline = props.devicesOnline === true
   return [
-    { key: 'history', icon: '/assets/img/s_record.png', tip: '历史记录' },
-    { key: 'plc', icon: '/assets/img/s_turn.png', tip: '开关控制' },
+    // 按图形的实际高度校准透明留白，与32px急停图标的视觉尺寸一致。
+    { key: 'history', icon: '/assets/img/header-history.png', iconSize: 34, tip: '历史记录' },
+    { key: 'plc', icon: '/assets/img/header-plc.png', iconSize: 38, tip: '开关控制' },
     {
       key: 'ai',
-      icon: aiOnline ? '/assets/img/ai_model_online.png' : '/assets/img/ai_model_offline.png',
+      icon: aiOnline ? '/assets/img/header-ai-online.png' : '/assets/img/header-ai-offline.png',
+      iconSize: 34,
       tip: aiOnline ? 'AI智能体连接状态：在线' : 'AI智能体连接状态：离线',
     },
     {
       key: 'device',
-      icon: devicesOnline ? '/assets/img/s_connect.png' : '/assets/img/s_disconnect.png',
+      icon: devicesOnline ? '/assets/img/header-connected.png' : '/assets/img/s_disconnect.png',
+      iconSize: devicesOnline ? 34 : 43,
       tip: devicesOnline ? '传感器连接状态：在线' : '传感器连接状态：离线或待反馈',
     },
-    { key: 'user', icon: '/assets/img/usrmgr.png', tip: '用户管理' },
+    { key: 'user', icon: '/assets/img/header-user.png', iconSize: 34, tip: '用户管理' },
   ]
 })
 </script>
@@ -154,7 +157,7 @@ const tools = computed(() => {
         :title="t.tip"
         @click="handleToolClick(t.key, $event)"
       >
-        <img :src="t.icon" :alt="t.tip" />
+        <img :src="t.icon" :alt="t.tip" :style="{ width: `${t.iconSize}px`, height: `${t.iconSize}px` }" />
       </button>
 
       <!-- 对齐 Qt label_user：虚线框 + 下拉菜单 -->
@@ -205,7 +208,7 @@ const tools = computed(() => {
 }
 
 .title {
-  font-size: 36px;
+  font-size: 30px;
   line-height: 36px;
   font-weight: bold;
   color: #1a1a1a;
@@ -243,8 +246,8 @@ const tools = computed(() => {
   border-radius: 6px;
 
   img {
-    width: 28px;
-    height: 28px;
+    width: 32px;
+    height: 32px;
     object-fit: contain;
   }
   &:hover {
